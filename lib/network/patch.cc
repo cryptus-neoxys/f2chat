@@ -23,4 +23,21 @@ std::vector<Polynomial> Patch::ProjectToCharacters(
   return poly.ProjectToAllCharacters();
 }
 
+absl::StatusOr<EncryptedPolynomial> Patch::ApplyLocalRoutingFHE(
+    const EncryptedPolynomial& input,
+    const FHEContext& fhe_ctx) const {
+  return RoutingPolynomial::HomomorphicApplyRoutingWeights(
+      input, weights_, fhe_ctx);
+}
+
+absl::StatusOr<std::vector<EncryptedPolynomial>> Patch::ProjectToCharactersFHE(
+    const EncryptedPolynomial& poly,
+    const FHEContext& fhe_ctx) const {
+  return poly.ProjectToAllCharacters(fhe_ctx);
+}
+
+void Patch::UpdateWeights(const RoutingWeights& weights) {
+  weights_ = weights;
+}
+
 }  // namespace f2chat

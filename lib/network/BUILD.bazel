@@ -1,8 +1,13 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
 cc_library(
     name = "patch",
     hdrs = ["patch.h"],
     srcs = ["patch.cc"],
+    copts = ["-fexceptions"],
     deps = [
+        "//lib/crypto:encrypted_polynomial",
+        "//lib/crypto:fhe_context",
         "//lib/crypto:polynomial",
         "//lib/crypto:routing_polynomial",
         "@com_google_absl//absl/status:statusor",
@@ -16,7 +21,6 @@ cc_library(
     srcs = ["gluing.cc"],
     deps = [
         "//lib/crypto:polynomial",
-        "@com_google_absl//absl/status:statusor",
     ],
     visibility = ["//visibility:public"],
 )
@@ -25,14 +29,19 @@ cc_library(
     name = "sheaf_router",
     hdrs = ["sheaf_router.h"],
     srcs = ["sheaf_router.cc"],
+    copts = ["-fexceptions"],
     deps = [
-        ":patch",
         ":gluing",
+        ":patch",
+        "//lib/crypto:encrypted_polynomial",
+        "//lib/crypto:fhe_context",
+        "//lib/crypto:modular_math",
         "//lib/crypto:polynomial",
         "//lib/crypto:routing_polynomial",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
+        "@eigen//:eigen",
     ],
     visibility = ["//visibility:public"],
 )

@@ -19,12 +19,14 @@
 #ifndef F2CHAT_LIB_NETWORK_SHEAF_ROUTER_H_
 #define F2CHAT_LIB_NETWORK_SHEAF_ROUTER_H_
 
-#include <vector>
 #include <memory>
-#include "lib/network/patch.h"
+#include <vector>
+#include "lib/crypto/encrypted_polynomial.h"
+#include "lib/crypto/fhe_context.h"
 #include "lib/network/gluing.h"
-#include "absl/status/statusor.h"
+#include "lib/network/patch.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
 
 namespace f2chat {
 
@@ -44,15 +46,17 @@ struct RoutingResult {
 
   // Cohomological obstruction (residual error)
   // Zero → perfect learnability & consistency
-  double obstruction;
+  double obstruction = 0.0;
 
   // Was the solve successful?
-  bool success;
+  bool success = false;
 };
 
 // Unified sheaf router.
 //
-// Thread Safety: Thread-safe after construction (immutable problem).
+// Thread Safety: Not thread-safe during LearnRouting() (mutates cached
+// result and patch weights). Concurrent const calls (Route, RouteFHE,
+// VerifyConsistency) are thread-safe after LearnRouting() completes.
 class SheafRouter {
  public:
   // Creates sheaf router for a given routing problem.
@@ -101,16 +105,29 @@ class SheafRouter {
       const Polynomial& source_id,
       const Polynomial& dest_id) const;
 
+  // Routes encrypted polynomial homomorphically through the network.
+  //
+  // Server never decrypts any user polynomial. Verifies learned weights and
+  // public boundary gluing consistency, then sequentially applies each patch's
+  // homomorphic local routing.
+  absl::StatusOr<EncryptedPolynomial> RouteFHE(
+      const EncryptedPolynomial& enc_message,
+      const EncryptedPolynomial& enc_source_id,
+      const EncryptedPolynomial& enc_dest_id,
+      const FHEContext& fhe_ctx) const;
+
   // Verifies zero cohomological obstruction.
   //
-  // Checks: ||A w* - b||² ≈ 0 (within tolerance)
+  // Checks: ||A w* - b||² (mod p) ≈ 0 and sequential composition consistency
+  // against `tolerance >= 0.0`.
   //
   // Args:
-  //   weights: Learned routing weights
-  //   tolerance: Allowed error (default: 1e-6)
+  //   result: Learned routing result
+  //   tolerance: Non-negative allowed error (default: 1e-6)
   //
   // Returns:
-  //   Residual error (should be ≈ 0)
+  //   Residual error (should be ≈ 0), or infinity if `result` is malformed,
+  //   `tolerance < 0.0`, or gluing assembly fails.
   double VerifyConsistency(
       const RoutingResult& result,
       double tolerance = 1e-6) const;
@@ -123,11 +140,15 @@ class SheafRouter {
       std::vector<std::vector<double>>& A,
       std::vector<double>& b) const;
 
-  // Assembles gluing constraint matrix A_gluing.
-  void AssembleGluingSystem(
-      std::vector<std::vector<double>>& A) const;
+  // Assembles gluing constraint matrix A_gluing and target b_gluing.
+  absl::Status AssembleGluingSystem(
+      std::vector<std::vector<double>>& A,
+      std::vector<double>& b) const;
 
-  // Solves least-squares: w* = (A^H A)^{-1} A^H b
+  // Verifies all gluing constraints by evaluating patch chains on boundaries.
+  absl::Status VerifyGluingConstraints() const;
+
+  // Solves least-squares: w* = argmin_w ||A w - b||_2 via SVD.
   absl::StatusOr<std::vector<double>> SolveLeastSquares(
       const std::vector<std::vector<double>>& A,
       const std::vector<double>& b) const;

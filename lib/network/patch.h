@@ -15,6 +15,9 @@
 #define F2CHAT_LIB_NETWORK_PATCH_H_
 
 #include <string>
+#include <vector>
+#include "lib/crypto/encrypted_polynomial.h"
+#include "lib/crypto/fhe_context.h"
 #include "lib/crypto/polynomial.h"
 #include "lib/crypto/routing_polynomial.h"
 #include "absl/status/statusor.h"
@@ -23,7 +26,10 @@ namespace f2chat {
 
 // Network patch definition.
 //
-// Thread Safety: Thread-safe after construction (immutable weights).
+// Thread Safety: Not thread-safe if UpdateWeights() is called concurrently
+// with reads. Concurrent const calls (ApplyLocalRouting,
+// ProjectToCharacters, ApplyLocalRoutingFHE, ProjectToCharactersFHE) are
+// thread-safe when not racing with UpdateWeights().
 class Patch {
  public:
   // Creates a patch with given routing weights.
@@ -64,6 +70,19 @@ class Patch {
   // Performance: O(k * n log n)
   std::vector<Polynomial> ProjectToCharacters(
       const Polynomial& poly) const;
+
+  // Homomorphic local routing φₚ(input) on FHE-encrypted polynomial.
+  absl::StatusOr<EncryptedPolynomial> ApplyLocalRoutingFHE(
+      const EncryptedPolynomial& input,
+      const FHEContext& fhe_ctx) const;
+
+  // Homomorphic projection of encrypted polynomial to all character subspaces.
+  absl::StatusOr<std::vector<EncryptedPolynomial>> ProjectToCharactersFHE(
+      const EncryptedPolynomial& poly,
+      const FHEContext& fhe_ctx) const;
+
+  // Updates the patch's learned routing weights.
+  void UpdateWeights(const RoutingWeights& weights);
 
   // Accessors.
   const std::string& patch_id() const { return patch_id_; }
