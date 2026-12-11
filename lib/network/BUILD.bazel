@@ -45,3 +45,71 @@ cc_library(
     ],
     visibility = ["//visibility:public"],
 )
+
+cc_library(
+    name = "anonymity_set",
+    hdrs = ["anonymity_set.h"],
+    srcs = ["anonymity_set.cc"],
+    copts = ["-fexceptions"],
+    deps = [
+        "//lib/crypto:encrypted_polynomial",
+        "//lib/crypto:fhe_context",
+        "//lib/crypto:polynomial",
+        "//lib/crypto:sha256",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "encrypted_mailbox",
+    hdrs = ["encrypted_mailbox.h"],
+    srcs = ["encrypted_mailbox.cc"],
+    copts = ["-fexceptions"],
+    deps = [
+        "//lib/crypto:encrypted_polynomial",
+        "//lib/crypto:fhe_context",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "pir_client",
+    hdrs = ["pir_client.h"],
+    srcs = ["pir_client.cc"],
+    copts = ["-fexceptions"],
+    deps = [
+        ":encrypted_mailbox",
+        "//lib/crypto:encrypted_polynomial",
+        "//lib/crypto:fhe_context",
+        "//lib/crypto:polynomial",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "pir_server",
+    hdrs = ["pir_server.h"],
+    srcs = ["pir_server.cc"],
+    copts = ["-fexceptions"],
+    deps = [
+        ":encrypted_mailbox",
+        ":pir_client",
+        "//lib/crypto:encrypted_polynomial",
+        "//lib/crypto:fhe_context",
+        "//lib/crypto:polynomial",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+    ],
+    visibility = ["//visibility:public"],
+)
