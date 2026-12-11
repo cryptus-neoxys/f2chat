@@ -1,6 +1,19 @@
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 
 cc_library(
+    name = "sha256",
+    hdrs = ["sha256.h"],
+    srcs = ["sha256.cc"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "modular_math",
+    hdrs = ["modular_math.h"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "polynomial",
     hdrs = [
         "polynomial.h",
@@ -8,6 +21,7 @@ cc_library(
     ],
     srcs = ["polynomial.cc"],
     deps = [
+        ":modular_math",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
@@ -21,6 +35,7 @@ cc_library(
     srcs = ["polynomial_identity.cc"],
     deps = [
         ":polynomial",
+        ":sha256",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/container:flat_hash_map",
@@ -35,17 +50,26 @@ cc_library(
     hdrs = ["routing_polynomial.h"],
     srcs = ["routing_polynomial.cc"],
     # GCC 13+ -Warray-bounds false positive on EmbedMailboxID: the copy loop
-    # is guarded by (i + kMailboxIDSize) < embedded_coeffs.size(), so the
-    # write at index i + kMailboxIDSize is always in bounds. GCC cannot
-    # prove that through the size_t loop induction and reports subscript 64
-    # as outside the bounds. Keep the warning, just do not error, and scope
-    # this to this target rather than disabling it project-wide.
-    copts = ["-Wno-error=array-bounds"],
+    # is bounded by max_msg_slots = embedded_coeffs.size() - id_slots (where
+    # id_slots <= kMailboxIDSlots), so embedded_coeffs[id_slots + i] is always
+    # in bounds. GCC cannot prove that through the size_t loop induction and
+    # reports subscript 64 as outside the bounds. Scope -Wno-error=array-bounds
+    # to this target rather than disabling it project-wide.
+    copts = [
+        "-fexceptions",  # OpenFHE requires exceptions
+        "-Wno-error=array-bounds",
+    ],
     deps = [
+        ":modular_math",
         ":polynomial",
+        ":fhe_context",
+        ":encrypted_polynomial",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
+        "@eigen//:eigen",
+        "@openfhe//:openfhe_pke",
+        "@cereal//:cereal",
     ],
     visibility = ["//visibility:public"],
 )
@@ -61,6 +85,7 @@ cc_library(
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
         "@openfhe//:openfhe_pke",
+        "@cereal//:cereal",
     ],
     visibility = ["//visibility:public"],
 )
@@ -71,11 +96,14 @@ cc_library(
     srcs = ["encrypted_polynomial.cc"],
     copts = ["-fexceptions"],  # OpenFHE requires exceptions
     deps = [
+        ":modular_math",
         ":polynomial",
         ":fhe_context",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
+        "@openfhe//:openfhe_pke",
+        "@cereal//:cereal",
     ],
     visibility = ["//visibility:public"],
 )

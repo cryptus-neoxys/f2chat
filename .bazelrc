@@ -8,10 +8,12 @@ build --cxxopt=-Wextra
 build --cxxopt=-Werror
 
 # Suppress GCC false positives in Abseil (known issue with InlinedVector)
+# and Clang built-in trait deprecation warnings in older Abseil headers.
 build --cxxopt=-Wno-unknown-warning-option
 build --cxxopt=-Wno-error=maybe-uninitialized
+build --cxxopt=-Wno-deprecated-builtins
 
-# No exceptions needed (pure polynomial algebra, no OpenFHE)
+# Disable exceptions by default; OpenFHE targets opt in via -fexceptions
 build --cxxopt=-fno-exceptions
 
 # Optimization with debug symbols

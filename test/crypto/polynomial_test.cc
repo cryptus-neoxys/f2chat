@@ -1,5 +1,10 @@
 // test/crypto/polynomial_test.cc
 #include "lib/crypto/polynomial.h"
+
+#include <cstdint>
+#include <vector>
+
+#include "absl/status/status.h"
 #include <gtest/gtest.h>
 
 namespace f2chat {
@@ -11,7 +16,6 @@ TEST(PolynomialTest, DefaultConstructor) {
 
   EXPECT_EQ(coeffs.size(), RingParams::kDegree);
 
-  // All coefficients should be zero
   for (auto coeff : coeffs) {
     EXPECT_EQ(coeff, 0);
   }
@@ -66,18 +70,109 @@ TEST(PolynomialTest, MultiplyScalar) {
   EXPECT_EQ(coeffs[2], 15);
 }
 
+TEST(PolynomialTest, MultiplyBasicAndAlgebraicLaws) {
+  // (1 + 2x) * (3 + 4x) = 3 + 10x + 8x^2
+  Polynomial a({1, 2});
+  Polynomial b({3, 4});
+  Polynomial c({5, 0, 7});
+
+  auto ab = a.Multiply(b);
+  auto coeffs = ab.Decode();
+  EXPECT_EQ(coeffs[0], 3);
+  EXPECT_EQ(coeffs[1], 10);
+  EXPECT_EQ(coeffs[2], 8);
+  for (size_t i = 3; i < coeffs.size(); ++i) {
+    EXPECT_EQ(coeffs[i], 0);
+  }
+
+  // Commutativity, identity, zero, distributivity.
+  EXPECT_EQ(ab, b.Multiply(a));
+  EXPECT_EQ(a.Multiply(Polynomial({1})), a);
+  EXPECT_EQ(a.Multiply(Polynomial()), Polynomial());
+  EXPECT_EQ(a.Multiply(b.Add(c)), a.Multiply(b).Add(a.Multiply(c)));
+}
+
+TEST(PolynomialTest, MultiplyNegacyclicWraparound) {
+  // x^(n-1) * x = x^n ≡ -1 (mod x^n + 1, p).
+  std::vector<int64_t> a_coeffs(RingParams::kDegree, 0);
+  a_coeffs[RingParams::kDegree - 1] = 1;
+  Polynomial a(a_coeffs);
+
+  Polynomial x({0, 1});
+  auto prod = a.Multiply(x);
+  auto coeffs = prod.Decode();
+
+  EXPECT_EQ(coeffs[0], RingParams::kModulus - 1);
+  for (size_t i = 1; i < coeffs.size(); ++i) {
+    EXPECT_EQ(coeffs[i], 0);
+  }
+
+  // (3 * x^(n-1)) * (5 * x^2) = 15 * x^(n+1) ≡ -15 * x (mod x^n + 1, p).
+  std::vector<int64_t> b_coeffs(RingParams::kDegree, 0);
+  b_coeffs[RingParams::kDegree - 1] = 3;
+  Polynomial b(b_coeffs);
+  Polynomial c({0, 0, 5});
+
+  auto prod2 = b.Multiply(c);
+  auto coeffs2 = prod2.Decode();
+  EXPECT_EQ(coeffs2[1], RingParams::kModulus - 15);
+  for (size_t i = 0; i < coeffs2.size(); ++i) {
+    if (i != 1) {
+      EXPECT_EQ(coeffs2[i], 0);
+    }
+  }
+}
+
+TEST(PolynomialTest, MultiplyModularReduction) {
+  // 40000 * 2 = 80000 ≡ 14463 (mod 65537).
+  Polynomial a({40000, 500});
+  Polynomial b({2, 200});
+  // Product: 80000 + (40000*200 + 500*2)x + 100000x^2
+  auto prod = a.Multiply(b);
+  auto coeffs = prod.Decode();
+
+  EXPECT_EQ(coeffs[0], 80000 % RingParams::kModulus);
+  EXPECT_EQ(coeffs[1], (40000LL * 200 + 500LL * 2) % RingParams::kModulus);
+  EXPECT_EQ(coeffs[2], 100000 % RingParams::kModulus);
+}
+
 TEST(PolynomialTest, Rotate) {
-  Polynomial p({1, 2, 3, 0, 0});  // Rest zeros
+  std::vector<int64_t> base(RingParams::kDegree, 0);
+  base[0] = 1;
+  base[1] = 2;
+  base[2] = 3;
+  base[RingParams::kDegree - 1] = 99;
+  Polynomial p(base);
 
-  // Rotate right by 1
-  auto rotated = p.Rotate(1);
-  auto coeffs = rotated.Decode();
+  // Rotate left by 1: out[i] = in[(i + 1) % kDegree]
+  auto rot_left_1 = p.Rotate(1).Decode();
+  EXPECT_EQ(rot_left_1[0], 2);
+  EXPECT_EQ(rot_left_1[1], 3);
+  EXPECT_EQ(rot_left_1[2], 0);
+  EXPECT_EQ(rot_left_1[RingParams::kDegree - 2], 99);
+  EXPECT_EQ(rot_left_1[RingParams::kDegree - 1], 1);
 
-  // Last element moves to front (circular)
-  EXPECT_EQ(coeffs[0], 0);
-  EXPECT_EQ(coeffs[1], 1);
-  EXPECT_EQ(coeffs[2], 2);
-  EXPECT_EQ(coeffs[3], 3);
+  // Rotate left by 2: out[i] = in[(i + 2) % kDegree]
+  auto rot_left_2 = p.Rotate(2).Decode();
+  EXPECT_EQ(rot_left_2[0], 3);
+  EXPECT_EQ(rot_left_2[1], 0);
+  EXPECT_EQ(rot_left_2[RingParams::kDegree - 3], 99);
+  EXPECT_EQ(rot_left_2[RingParams::kDegree - 2], 1);
+  EXPECT_EQ(rot_left_2[RingParams::kDegree - 1], 2);
+
+  // Negative rotation shifts right: out[i] = in[(i - 1 + kDegree) % kDegree]
+  auto rot_right_1 = p.Rotate(-1).Decode();
+  EXPECT_EQ(rot_right_1[0], 99);
+  EXPECT_EQ(rot_right_1[1], 1);
+  EXPECT_EQ(rot_right_1[2], 2);
+  EXPECT_EQ(rot_right_1[3], 3);
+  EXPECT_EQ(rot_right_1[RingParams::kDegree - 1], 0);
+
+  // Negative rotation by 3 and roundtrip / full-period identities.
+  EXPECT_EQ(p.Rotate(3).Rotate(-3), p);
+  EXPECT_EQ(p.Rotate(-5).Rotate(5), p);
+  EXPECT_EQ(p.Rotate(RingParams::kDegree), p);
+  EXPECT_EQ(p.Rotate(-RingParams::kDegree), p);
 }
 
 TEST(PolynomialTest, Negate) {
@@ -115,14 +210,36 @@ TEST(PolynomialTest, EncodeTooManyValuesFails) {
 }
 
 TEST(PolynomialTest, ProjectToCharacterValidIndex) {
-  Polynomial p({1, 2, 3, 4, 5});
+  std::vector<int64_t> coeffs(RingParams::kDegree);
+  for (int i = 0; i < RingParams::kDegree; ++i) {
+    coeffs[i] = (i * 137 + 19) % RingParams::kModulus;
+  }
+  Polynomial p(coeffs);
 
-  auto proj_or = p.ProjectToCharacter(0);
-  ASSERT_TRUE(proj_or.ok());
+  // Sum of projections across all characters must reconstruct p exactly in Z_p.
+  Polynomial reconstructed;
+  for (int j = 0; j < RingParams::kNumCharacters; ++j) {
+    auto proj_or = p.ProjectToCharacter(j);
+    ASSERT_TRUE(proj_or.ok()) << "Character " << j << " failed";
+    EXPECT_EQ(proj_or->Decode().size(), RingParams::kDegree);
+    reconstructed = reconstructed.Add(*proj_or);
+  }
+  EXPECT_EQ(reconstructed, p);
 
-  // Projection should be a valid polynomial
-  auto proj = std::move(proj_or).value();
-  EXPECT_EQ(proj.Decode().size(), RingParams::kDegree);
+  // Linearity: Proj_j(a + b) == Proj_j(a) + Proj_j(b).
+  std::vector<int64_t> b_coeffs(RingParams::kDegree);
+  for (int i = 0; i < RingParams::kDegree; ++i) {
+    b_coeffs[i] = (i * 503 + 7) % RingParams::kModulus;
+  }
+  Polynomial b(b_coeffs);
+  Polynomial sum = p.Add(b);
+  for (int j = 0; j < RingParams::kNumCharacters; ++j) {
+    auto proj_sum = sum.ProjectToCharacter(j);
+    auto proj_p = p.ProjectToCharacter(j);
+    auto proj_b = b.ProjectToCharacter(j);
+    ASSERT_TRUE(proj_sum.ok() && proj_p.ok() && proj_b.ok());
+    EXPECT_EQ(*proj_sum, proj_p->Add(*proj_b));
+  }
 }
 
 TEST(PolynomialTest, ProjectToCharacterInvalidIndex) {
@@ -136,15 +253,35 @@ TEST(PolynomialTest, ProjectToCharacterInvalidIndex) {
 }
 
 TEST(PolynomialTest, ProjectToAllCharacters) {
-  Polynomial p({1, 2, 3, 4, 5});
+  std::vector<int64_t> coeffs(RingParams::kDegree);
+  for (int i = 0; i < RingParams::kDegree; ++i) {
+    coeffs[i] = (i * 1009 + 42) % RingParams::kModulus;
+  }
+  Polynomial p(coeffs);
 
   auto projections = p.ProjectToAllCharacters();
+  ASSERT_EQ(projections.size(), RingParams::kNumCharacters);
 
-  EXPECT_EQ(projections.size(), RingParams::kNumCharacters);
-
-  // Each projection should be valid
+  // Exact Z_p reconstruction identity: sum_j Proj_j(p) == p.
+  Polynomial reconstructed;
   for (const auto& proj : projections) {
     EXPECT_EQ(proj.Decode().size(), RingParams::kDegree);
+    reconstructed = reconstructed.Add(proj);
+  }
+  EXPECT_EQ(reconstructed, p);
+
+  // Linearity across all characters: Proj(a + b) == Proj(a) + Proj(b).
+  std::vector<int64_t> other_coeffs(RingParams::kDegree);
+  for (int i = 0; i < RingParams::kDegree; ++i) {
+    other_coeffs[i] = (i * 313 + 999) % RingParams::kModulus;
+  }
+  Polynomial other(other_coeffs);
+  auto sum_projs = p.Add(other).ProjectToAllCharacters();
+  auto other_projs = other.ProjectToAllCharacters();
+  ASSERT_EQ(sum_projs.size(), RingParams::kNumCharacters);
+  ASSERT_EQ(other_projs.size(), RingParams::kNumCharacters);
+  for (int j = 0; j < RingParams::kNumCharacters; ++j) {
+    EXPECT_EQ(sum_projs[j], projections[j].Add(other_projs[j]));
   }
 }
 

@@ -1,0 +1,88 @@
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+
+cc_test(
+    name = "gluing_test",
+    srcs = ["gluing_test.cc"],
+    deps = [
+        "//lib/crypto:polynomial",
+        "//lib/network:gluing",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "patch_test",
+    srcs = ["patch_test.cc"],
+    copts = ["-fexceptions"],  # OpenFHE requires exceptions
+    deps = [
+        "//lib/crypto:encrypted_polynomial",
+        "//lib/crypto:fhe_context",
+        "//lib/crypto:polynomial",
+        "//lib/crypto:routing_polynomial",
+        "//lib/network:patch",
+        "@com_google_absl//absl/status",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "sheaf_router_test",
+    srcs = ["sheaf_router_test.cc"],
+    copts = ["-fexceptions"],  # OpenFHE requires exceptions
+    deps = [
+        "//lib/crypto:encrypted_polynomial",
+        "//lib/crypto:fhe_context",
+        "//lib/crypto:polynomial",
+        "//lib/crypto:polynomial_identity",
+        "//lib/crypto:routing_polynomial",
+        "//lib/network:gluing",
+        "//lib/network:patch",
+        "//lib/network:sheaf_router",
+        "@com_google_absl//absl/status",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "anonymity_set_test",
+    srcs = ["anonymity_set_test.cc"],
+    copts = ["-fexceptions"],  # OpenFHE requires exceptions
+    deps = [
+        "//lib/crypto:encrypted_polynomial",
+        "//lib/crypto:fhe_context",
+        "//lib/crypto:polynomial",
+        "//lib/network:anonymity_set",
+        "@com_google_absl//absl/status",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "encrypted_mailbox_test",
+    srcs = ["encrypted_mailbox_test.cc"],
+    copts = ["-fexceptions"],  # OpenFHE requires exceptions
+    deps = [
+        "//lib/crypto:encrypted_polynomial",
+        "//lib/crypto:fhe_context",
+        "//lib/crypto:polynomial",
+        "//lib/network:encrypted_mailbox",
+        "@com_google_absl//absl/status",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "pir_test",
+    srcs = ["pir_test.cc"],
+    copts = ["-fexceptions"],  # OpenFHE requires exceptions
+    deps = [
+        "//lib/crypto:encrypted_polynomial",
+        "//lib/crypto:fhe_context",
+        "//lib/crypto:polynomial",
+        "//lib/network:encrypted_mailbox",
+        "//lib/network:pir_client",
+        "//lib/network:pir_server",
+        "@com_google_absl//absl/status",
+        "@googletest//:gtest_main",
+    ],
+)

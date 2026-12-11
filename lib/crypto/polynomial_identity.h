@@ -16,6 +16,7 @@
 #ifndef F2CHAT_LIB_CRYPTO_POLYNOMIAL_IDENTITY_H_
 #define F2CHAT_LIB_CRYPTO_POLYNOMIAL_IDENTITY_H_
 
+#include <cstdint>
 #include <string>
 #include <vector>
 #include "lib/crypto/polynomial.h"
@@ -130,6 +131,49 @@ class PolynomialIdentity {
 
   // Contact mapping: name → polynomial (device-local only)
   absl::flat_hash_map<std::string, Polynomial> contacts_;
+};
+
+// Epoch-based deterministic rotating polynomial identity (PRF-driven).
+//
+// Derives unlinkable per-epoch identities from a shared secret seed using
+// HMAC-SHA256, supports clock-drift tolerance windows across adjacent epochs,
+// and provides one-way forward ratcheting via SHA-256.
+//
+// Thread Safety: Immutable after construction (thread-safe).
+class RotatingPolynomialIdentity {
+ public:
+  // Maximum clock-drift tolerance window (half-width in epochs) accepted by
+  // GetAcceptedIdentities() to bound memory allocation.
+  static constexpr int64_t kMaxToleranceEpochs = 100000;
+
+  // Creates a rotating identity from a non-empty PRF seed.
+  static absl::StatusOr<RotatingPolynomialIdentity> Create(
+      const std::string& seed);
+
+  // Deterministically derives the polynomial identity for |epoch| using
+  // HMAC-SHA256(seed_, "f2chat-epoch:" + epoch + ":" + block).
+  Polynomial GetIdentityForEpoch(int64_t epoch) const;
+
+  // Returns accepted identities for [epoch - tolerance_epochs,
+  // epoch + tolerance_epochs] to mitigate NTP clock drift.
+  // Returns an empty vector if |tolerance_epochs| < 0, and clamps values
+  // exceeding kMaxToleranceEpochs (100000).
+  std::vector<Polynomial> GetAcceptedIdentities(
+      int64_t epoch, int64_t tolerance_epochs = 1) const;
+
+  // Forward-ratchets the seed: next_seed = SHA256("f2chat-ratchet:" + seed_).
+  absl::StatusOr<RotatingPolynomialIdentity> Ratchet() const;
+
+  // Computes the current discrete epoch from wall-clock time.
+  // Defaults to a 1-second epoch duration if |epoch_duration| <= 0.
+  static int64_t CurrentEpoch(absl::Duration epoch_duration);
+
+  const std::string& seed() const { return seed_; }
+
+ private:
+  explicit RotatingPolynomialIdentity(std::string seed);
+
+  std::string seed_;
 };
 
 }  // namespace f2chat

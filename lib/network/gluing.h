@@ -22,7 +22,6 @@
 #include <string>
 #include <vector>
 #include "lib/crypto/polynomial.h"
-#include "absl/status/statusor.h"
 
 namespace f2chat {
 
@@ -32,6 +31,7 @@ namespace f2chat {
 struct GluingConstraint {
   std::string patch_1_id;  // First patch
   std::string patch_2_id;  // Second patch
+  std::vector<std::string> patch_chain;  // Full patch chain [P₁, ..., Pₙ]
 
   // Boundary polynomial: where patches meet
   Polynomial boundary_poly;

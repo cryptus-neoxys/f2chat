@@ -1,5 +1,7 @@
 // test/crypto/polynomial_identity_test.cc
 #include "lib/crypto/polynomial_identity.h"
+
+#include "absl/status/status.h"
 #include <gtest/gtest.h>
 
 namespace f2chat {

@@ -32,7 +32,7 @@ A Formal Security Analysis}
 \author{f2chat Team\\
 \small\texttt{https://github.com/bon-cdp/f2chat}}
 
-\date{December 2025}
+\date{December 2025 (Revised 2026)}
 
 \begin{document}
 
@@ -40,11 +40,14 @@ A Formal Security Analysis}
 
 \begin{abstract}
 We present a formal security analysis of metadata privacy in FHE-based messaging systems.
-While Fully Homomorphic Encryption protects message content, it does not inherently prevent
-traffic analysis attacks that can reveal communication patterns. We formalize the
-\emph{unlinkability game} and propose an epoch-based identity rotation scheme with
-$k$-anonymity overlay. We prove that our scheme achieves ``6-sigma'' privacy
-($\Adv < 10^{-6}$) under standard cryptographic assumptions with concrete parameter choices.
+While Fully Homomorphic Encryption (BGV) protects message content and polynomial identities,
+it does not inherently prevent traffic analysis attacks if static pseudonyms or observable
+mailbox accesses reveal communication patterns. We formalize the \emph{cross-epoch unlinkability game}
+and analyze an epoch-based identity rotation scheme with a $k$-anonymity bucket overlay and
+Depth-1 Private Information Retrieval (PIR). We give an explicit multi-user PRF and BGV IND-CPA
+hybrid security reduction, distinguish intra-epoch from cross-epoch guarantees, clarify how
+$k$-overlap interacts with PIR, and document the concrete parameters and cover-traffic assumptions
+required for bounded adversary advantage.
 \end{abstract}
 
 %==============================================================================
@@ -55,44 +58,56 @@ $k$-anonymity overlay. We prove that our scheme achieves ``6-sigma'' privacy
 
 The f2chat system uses Fully Homomorphic Encryption (FHE) to enable \emph{blind routing}:
 the server routes messages homomorphically without ever decrypting them. Specifically,
-the server sees:
+for a routed message, the server receives ciphertexts of the form:
 \[
 \{\Enc(P_{\text{alice}}), \Enc(P_{\text{bob}}), \Enc(\text{message})\}
 \]
 where $P_u$ is user $u$'s polynomial identity in the ring $\Ring$.
 
-\textbf{Content Privacy}: The FHE layer provides 128-bit security for content.
-Breaking $\Enc(P)$ requires solving hard lattice problems (Ring-LWE).
+\textbf{Content Privacy}: The OpenFHE BGV layer provides 128-bit classic security
+(\texttt{HEStd\_128\_classic}) for ciphertext payloads under Ring-LWE.
 
-\textbf{Metadata Leakage}: However, if Alice always uses the same polynomial identity
-$P_{\text{alice}}$, the server can observe:
+\textbf{Metadata Leakage}: However, if Alice and Bob always use static polynomial identities
+$P_{\text{alice}}, P_{\text{bob}}$ or query plaintext mailbox indices, the server can observe:
 \begin{itemize}
-    \item Same ciphertext structure appears at 9am, 12pm, 3pm daily
-    \item Ciphertext $B$ always receives from ciphertext $A$
-    \item Frequency and timing patterns reveal the social graph
+    \item Repeated mailbox bucket destinations or retrieval accesses at 9am, 12pm, 3pm daily
+    \item Persistent correspondence between fixed delivery locations
+    \item Frequency and timing patterns that reveal the social graph
 \end{itemize}
 
 \subsection{Our Contribution}
 
-We formalize the metadata privacy problem and propose a solution achieving:
+We formalize the metadata privacy problem and analyze a two-layer architecture achieving:
 \begin{enumerate}
-    \item \textbf{Unlinkability}: Different epochs use cryptographically independent identities
-    \item \textbf{$k$-Anonymity}: Within each epoch, users share anonymity sets
-    \item \textbf{6-Sigma Privacy}: Adversary advantage bounded by $10^{-6}$
+    \item \textbf{Cross-Epoch Unlinkability}: Different epochs derive computationally independent
+    identities via HMAC-SHA256 with optional one-way forward ratcheting.
+    \item \textbf{$k$-Anonymity Overlay}: Within each epoch, users share $K$ anonymity buckets
+    with at least $k$ active users per populated bucket ($k$-overlap) and IND-CPA cover traffic.
+    \item \textbf{Oblivious Retrieval via Depth-1 PIR}: Clients retrieve mailbox buckets using
+    encrypted one-hot selectors evaluated with plaintext-ciphertext multiplication ($\texttt{ct} \times \texttt{pt}$),
+    eliminating retrieval-side bucket leakage.
+    \item \textbf{Explicit Security Reduction}: A concrete bound combining multi-user PRF security,
+    BGV IND-CPA security, birthday collision probability in $\Ring$, and $1/k$ intra-bucket anonymity.
 \end{enumerate}
 
 %==============================================================================
 \section{System Model}
 %==============================================================================
 
-\subsection{Polynomial Identities}
+\subsection{Polynomial Identities and Notation}
 
-\begin{definition}[Polynomial Ring]
-Let $p = 65537$ (prime) and $n = 64$ (degree). The polynomial ring is:
+\begin{definition}[Polynomial Ring and User Population]
+Let $p = 65537$ (Fermat prime) and let $n$ denote the polynomial ring degree
+(\texttt{RingParams::kDegree}, with $n = 64$ in \texttt{SafeParams}, $n = 256$ in
+\texttt{MediumParams}, and $n = 4096$ in \texttt{ProductionParams}). The polynomial ring is:
 \[
-R = \Ring
+R = \Ring, \qquad |R| = p^n.
 \]
-All polynomial identities and messages are elements of $R$.
+All polynomial identities and messages are elements of $R$. Even under the smallest testing
+parameterization ($n = 64$), $|R| = 65537^{64} > 2^{1024}$.
+
+Separately from the ring degree $n$, let $\mathcal{U}$ denote the set of active users and let
+$U = |\mathcal{U}|$ denote the total user count.
 \end{definition}
 
 \begin{definition}[Polynomial Identity Function]
@@ -100,48 +115,56 @@ A \emph{polynomial identity function} is a mapping:
 \[
 P : \mathcal{U} \times \mathbb{Z}_{\geq 0} \to R
 \]
-where $\mathcal{U}$ is the set of users and the second argument is the epoch number.
-We write $P_u(\epoch)$ for user $u$'s identity in epoch $\epoch$.
+where $\mathcal{U}$ is the set of users and the second argument is the discrete epoch index.
+We write $P_u(\epoch)$ for user $u$'s polynomial identity in epoch $\epoch$.
 \end{definition}
 
 \subsection{Epochs and Rotation}
 
 \begin{definition}[Epoch Structure]
-An \emph{epoch structure} with duration $\Delta$ maps continuous time to discrete epochs:
+An \emph{epoch structure} with duration $\Delta > 0$ maps continuous time $t$ to discrete epochs:
 \[
-\epoch(t) = \lfloor t / \Delta \rfloor
+\epoch(t) = \lfloor t / \Delta \rfloor.
 \]
-The polynomial identity is constant within an epoch:
+The polynomial identity is deterministic and constant within an epoch:
 \[
-\epoch(t_1) = \epoch(t_2) \implies P_u(t_1) = P_u(t_2)
+\epoch(t_1) = \epoch(t_2) \implies P_u(\epoch(t_1)) = P_u(\epoch(t_2)).
 \]
 \end{definition}
 
 \subsection{Server Observation Model}
 
-The server observes a sequence of tuples:
+During message submission and routing, the server observes a sequence of $q$ tuples:
 \[
-\mathcal{O} = \{(ct_{\text{sender},i}, ct_{\text{receiver},i}, ct_{\text{msg},i}, t_i)\}_{i=1}^{q}
+\mathcal{O} = \{(ct_{\text{sender},i}, ct_{\text{receiver},i}, ct_{\text{msg},i}, b_i, t_i)\}_{i=1}^{q}
 \]
 where:
 \begin{itemize}
-    \item $ct_{\text{sender},i} = \Enc(P_{\text{sender}_i}(\epoch(t_i)), pk, r_i)$
-    \item $ct_{\text{receiver},i} = \Enc(P_{\text{receiver}_i}(\epoch(t_i)), pk, r'_i)$
-    \item $ct_{\text{msg},i}$ is the encrypted message
-    \item $t_i$ is the timestamp
-    \item $r_i, r'_i$ are fresh randomness (BGV encryption is randomized)
+    \item $ct_{\text{sender},i} = \Enc(P_{\text{sender}_i}(\epoch(t_i)), pk_{\text{receiver}_i}, r_i)$
+    \item $ct_{\text{receiver},i} = \Enc(P_{\text{receiver}_i}(\epoch(t_i)), pk_{\text{receiver}_i}, r'_i)$
+    \item $ct_{\text{msg},i} = \Enc(M_i, pk_{\text{receiver}_i}, r''_i)$ is the encrypted message
+    \item $b_i \in \{0, \ldots, K-1\}$ is the storage bucket index into \texttt{EncryptedMailboxStorage}
+    (if delivery-side bucketing is visible to the server; $b_i = \bot$ if oblivious insertion is used)
+    \item $t_i$ is the submission timestamp
+    \item $r_i, r'_i, r''_i$ are fresh encryption randomness (BGV encryption is randomized)
 \end{itemize}
+All three routing ciphertexts $(ct_{\text{sender},i}, ct_{\text{receiver},i}, ct_{\text{msg},i})$ are
+encrypted under the recipient's routing public key $pk_{\text{receiver}_i}$ so homomorphic routing and
+message extraction operate under a single key.
+During mailbox retrieval, a client queries \texttt{PIRServer} with an encrypted one-hot
+selector vector $\mathbf{q} = (\Enc(\mathbf{1}_{b=b^*}), \ldots) \in \mathsf{CT}^K$ under
+a Depth-1 BGV public key $pk_{\text{pir}}$.
 
 \subsection{Threat Model}
 
 \begin{definition}[Honest-but-Curious Server]
 The server:
 \begin{itemize}
-    \item Observes all ciphertexts and timestamps
-    \item Does not have access to any private keys
-    \item Cannot decrypt any ciphertexts
-    \item Cannot modify messages (integrity assumed)
-    \item Attempts to link messages and infer the communication graph
+    \item Observes all submitted ciphertexts, timestamps, storage bucket writes, and PIR queries
+    \item Does not possess any client private key ($sk_u$ or $sk_{\text{pir}}$)
+    \item Cannot decrypt any BGV ciphertexts
+    \item Executes the homomorphic routing and PIR algorithms faithfully
+    \item Attempts to link messages across epochs or infer the communication graph
 \end{itemize}
 \end{definition}
 
@@ -151,20 +174,24 @@ The server:
 
 \subsection{The Unlinkability Game}
 
-\begin{definition}[Unlinkability Game $\mathsf{Unlink}_{\Pi, A}(\lambda)$]
-Let $\Pi$ be an identity scheme and $A$ a PPT adversary.
+\begin{definition}[Cross-Epoch Unlinkability Game $\mathsf{Unlink}_{\Pi, A}(\lambda)$]
+Let $\Pi$ be an identity and bucketing scheme over $U$ users and $K$ buckets, and let $A$ be a PPT adversary.
 \begin{enumerate}
-    \item \textbf{Setup}: The challenger generates system parameters, including the PRF key.
+    \item \textbf{Setup}: The challenger generates BGV keys for all $U$ users and samples an independent
+    PRF seed $s_u \stackrel{\$}{\gets} \{0,1\}^{\lambda}$ for each user $u \in \mathcal{U}$.
 
     \item \textbf{Observation Phase}: The adversary $A$ observes $q$ message tuples
-    $\mathcal{O}$ as defined above, across multiple epochs.
+    $\mathcal{O}$ across multiple epochs, together with any constant-rate cover traffic and
+    Depth-1 PIR retrieval queries generated by clients.
 
-    \item \textbf{Challenge}: The challenger picks a random bit $b \in \{0,1\}$:
+    \item \textbf{Challenge}: The adversary (or challenger) specifies two distinct epochs
+    $\epoch_1 \neq \epoch_2$ and two users Alice, Carol $\in \mathcal{U}$ who are active in
+    both buckets under uniform cover traffic. The challenger picks a random bit $b \in \{0,1\}$:
     \begin{itemize}
-        \item If $b = 0$: Select two messages from the \emph{same} user Alice at different epochs
-        \item If $b = 1$: Select two messages from \emph{different} users Alice and Carol
+        \item If $b = 0$: Output the tuple and bucket metadata for Alice in $\epoch_1$ and Alice in $\epoch_2$
+        \item If $b = 1$: Output the tuple and bucket metadata for Alice in $\epoch_1$ and Carol in $\epoch_2$
     \end{itemize}
-    The adversary sees only the ciphertexts and timestamps of these two messages.
+    The adversary sees only the ciphertexts, delivery bucket index (if exposed), and epoch-aligned timestamps.
 
     \item \textbf{Guess}: The adversary outputs a guess $b' \in \{0,1\}$.
 
@@ -173,7 +200,7 @@ Let $\Pi$ be an identity scheme and $A$ a PPT adversary.
 
 The \emph{unlinkability advantage} of $A$ is:
 \[
-\Adv^{\text{unlink}}_{\Pi}(A) = \left| \Pr[\mathsf{Unlink}_{\Pi,A}(\lambda) = 1] - \frac{1}{2} \right|
+\Adv^{\text{unlink}}_{\Pi}(A) = \left| \Pr[\mathsf{Unlink}_{\Pi,A}(\lambda) = 1] - \frac{1}{2} \right|.
 \]
 \end{definition}
 
@@ -181,24 +208,44 @@ The \emph{unlinkability advantage} of $A$ is:
 A scheme $\Pi$ is \emph{$(\epsilon, q)$-unlinkable} if for all PPT adversaries $A$
 making at most $q$ observations:
 \[
-\Adv^{\text{unlink}}_{\Pi}(A) \leq \epsilon
+\Adv^{\text{unlink}}_{\Pi}(A) \leq \epsilon.
 \]
 \end{definition}
 
-\subsection{$k$-Overlap Property}
+\begin{remark}[Cross-Epoch vs.\ Intra-Epoch Unlinkability]
+\label{rem:intra-vs-cross}
+Because $P_u(\epoch)$ is constant within a single epoch $\epoch$ so that contacts can
+independently compute Alice's or Bob's current routing identity, \emph{cross-epoch}
+unlinkability ($\epoch_1 \neq \epoch_2$) is stronger than \emph{intra-epoch} anonymity ($\epoch_1 = \epoch_2$):
+\begin{itemize}
+    \item \textbf{Cross-epoch ($\epoch_1 \neq \epoch_2$)}: Under PRF security, $P_u(\epoch_1)$ and
+    $P_u(\epoch_2)$ are computationally independent, so both ciphertexts and bucket assignments
+    $f(P_u(\epoch_1)), f(P_u(\epoch_2))$ are independent across epochs.
+    \item \textbf{Intra-epoch ($\epoch_1 = \epoch_2$)}: Ciphertext equality is still hidden by
+    randomized BGV encryption (Lemma~\ref{lem:ct-linking}), and retrieval bucket access is
+    hidden by Depth-1 PIR. However, if the delivery bucket $f(P_u(\epoch))$ is visible to the
+    server, multiple deliveries to user $u$ within the same epoch fall into the same bucket and
+    rely on $k$-overlap and constant-rate cover traffic to remain indistinguishable among the
+    $k$ users sharing that bucket.
+\end{itemize}
+\end{remark}
+
+\subsection{\texorpdfstring{$k$}{k}-Overlap Property}
 
 \begin{definition}[$k$-Overlap]
-Let $f: R \to \{1, \ldots, K\}$ be a bucket function. An identity scheme has the
-\emph{$k$-overlap property} if for all epochs $\epoch$ and all users $u$:
+Let $f: R \to \{0, \ldots, K-1\}$ be a bucket function over $K$ buckets. An identity scheme has the
+\emph{$k$-overlap property} in epoch $\epoch$ if for every active user $u \in \mathcal{U}$:
 \[
 |\{v \in \mathcal{U} : f(P_v(\epoch)) = f(P_u(\epoch))\}| \geq k
 \]
-where $|\mathcal{U}|$ is the total number of active users.
+where $U = |\mathcal{U}|$ is the total number of active users (requiring $U \geq k$ and, for all
+$K$ buckets to be simultaneously $k$-populated, $U \geq K \cdot k$).
 \end{definition}
 
 \begin{remark}
-The $k$-overlap property ensures that at any moment, a user is indistinguishable
-from at least $k-1$ other users in the same ``anonymity bucket.''
+The $k$-overlap property ensures that within any populated bucket in epoch $\epoch$, a user is
+indistinguishable from at least $k-1$ other active users in that bucket, provided cover traffic
+equalizes per-user observable submission rates.
 \end{remark}
 
 %==============================================================================
@@ -208,18 +255,20 @@ from at least $k-1$ other users in the same ``anonymity bucket.''
 \subsection{Epoch-Based Deterministic Rotation}
 
 \begin{definition}[PRF-Based Identity Derivation]
-Let $F: \{0,1\}^{\lambda} \times \mathbb{Z}_{\geq 0} \to R$ be a secure PRF.
+Let $F: \{0,1\}^{\lambda} \times \mathbb{Z}_{\geq 0} \to R$ be a pseudorandom function
+instantiated in \texttt{RotatingPolynomialIdentity} via HMAC-SHA256 with domain-separated
+inputs \texttt{"f2chat-epoch:" || epoch || ":" || block} and unbiased rejection sampling modulo $p = 65537$.
 For user $u$ with seed $s_u$:
 \[
-P_u(\epoch) = F(s_u, \epoch)
+P_u(\epoch) = F(s_u, \epoch).
 \]
 \end{definition}
 
-\textbf{Key Insight}: The seed $s_u$ must be shared between Alice and her contacts.
-When Alice establishes contact with Bob, they exchange seeds (via QR code, secure channel, etc.):
+\textbf{Key Insight}: The seed $s_u$ is shared only between user $u$ and $u$'s contacts
+(never with the server). When Alice establishes contact with Bob over a secure out-of-band channel:
 \begin{itemize}
-    \item Alice learns $s_{\text{bob}}$ and can compute $P_{\text{bob}}(\epoch)$ for any epoch
-    \item Bob learns $s_{\text{alice}}$ and can compute $P_{\text{alice}}(\epoch)$ for any epoch
+    \item Alice learns $s_{\text{bob}}$ and computes $P_{\text{bob}}(\epoch)$ for any epoch $\epoch$
+    \item Bob learns $s_{\text{alice}}$ and computes $P_{\text{alice}}(\epoch)$ for any epoch $\epoch$
 \end{itemize}
 
 \begin{algorithm}
@@ -227,34 +276,53 @@ When Alice establishes contact with Bob, they exchange seeds (via QR code, secur
 \begin{algorithmic}[1]
 \Procedure{GetIdentity}{$s, t, \Delta$}
     \State $\epoch \gets \lfloor t / \Delta \rfloor$
-    \State \Return $F(s, \epoch)$ \Comment{PRF evaluation}
+    \State \Return $F(s, \epoch)$ \Comment{HMAC-SHA256 PRF evaluation into $R$}
 \EndProcedure
 \end{algorithmic}
 \end{algorithm}
 
-\subsection{$k$-Anonymity Overlay}
+\subsection{\texorpdfstring{$k$}{k}-Anonymity Overlay and Interaction with Depth-1 PIR}
 
-To achieve the $k$-overlap property, we define a bucket function:
+To partition users into $K$ storage buckets in \texttt{EncryptedMailboxStorage},
+\texttt{AnonymitySet::ComputeBucket} defines:
 \[
-f(P) = H(P) \mod K
+f(P) = \mathsf{uint64}(H(P)[0..7]) \bmod K
 \]
-where $H: R \to \{0,1\}^{256}$ is a hash function and $K = \lceil n / k \rceil$
-for $n$ users and target anonymity $k$.
+where $H$ is SHA-256 over the length-prefixed coefficient vector of $P \in R$, and the bucket count
+$K \geq 1$ is chosen so that $U / K \geq k$ for $U$ active users and target anonymity parameter $k$
+(checked empirically via \texttt{AnonymitySet::VerifyKOverlap}).
 
-\textbf{Cover Traffic}: To prevent frequency analysis, users generate dummy messages
-to their own mailbox at a constant rate, filling their bucket's expected capacity.
+\textbf{Interaction with Depth-1 PIR}:
+\begin{itemize}
+    \item \textbf{Retrieval anonymity}: Without PIR, fetching messages from bucket $b = f(P_u(\epoch))$
+    would directly disclose $b$ to the server. Using \texttt{PIRClient::GenerateQuery} and
+    \texttt{PIRServer::ProcessQuery} (OpenFHE-native Depth-1 $\texttt{ct} \times \texttt{pt}$ PIR),
+    the client sends $K$ BGV-encrypted indicator ciphertexts and the server homomorphically sums
+    all $K$ byte-packed buckets. By BGV IND-CPA security, \emph{bucket-level leakage from retrieval is eliminated}.
+    \item \textbf{Delivery anonymity}: If the server places a routed ciphertext into bucket
+    $b = f(P_{\text{receiver}}(\epoch))$ upon submission, $b$ reveals only bucket membership among at least
+    $k$ users sharing bucket $b$ (when $k$-overlap holds and cover traffic equalizes per-bucket traffic).
+    Across distinct epochs $\epoch_1 \neq \epoch_2$, $f(P_u(\epoch_1))$ and $f(P_u(\epoch_2))$ are
+    independent uniform values in $\{0,\ldots,K-1\}$, giving $1/K$ bucket-level predictability across epochs.
+\end{itemize}
 
-\subsection{Seed Sharing Protocol}
+\textbf{Cover Traffic}: To prevent frequency and volume analysis within buckets, users generate
+IND-CPA dummy ciphertexts (\texttt{AnonymitySet::GenerateCoverTraffic}) that already directly
+encrypt the all-zero polynomial ($\Enc(0, pk, r)$) at a constant cadence per epoch.
+
+\subsection{Seed Sharing and Forward Ratcheting}
 
 When Alice adds Bob as a contact:
 \begin{enumerate}
     \item Alice generates: $s_{\text{alice}} \stackrel{\$}{\gets} \{0,1\}^{\lambda}$
     \item Exchange (via secure channel): Alice sends $s_{\text{alice}}$, Bob sends $s_{\text{bob}}$
-    \item Both store: $(``\text{Alice}", s_{\text{alice}})$, $(``\text{Bob}", s_{\text{bob}})$
+    \item Both store: $(\text{``Alice''}, s_{\text{alice}})$, $(\text{``Bob''}, s_{\text{bob}})$
 \end{enumerate}
 
-\textbf{Forward Secrecy Note}: To limit damage from seed compromise, seeds can be
-ratcheted: $s^{(i+1)} = H(s^{(i)})$ with periodic re-keying.
+\textbf{Forward Secrecy via Ratcheting}: \texttt{RotatingPolynomialIdentity::Ratchet()} derives
+$s^{(i+1)} = \mathrm{SHA256}(\texttt{"f2chat-ratchet:"} \mathbin{\|} s^{(i)})$. Under one-wayness
+of SHA-256 (or in the random oracle model), compromise of $s^{(i+1)}$ does not reveal past
+seeds $s^{(0)}, \ldots, s^{(i)}$ or past epoch identities.
 
 %==============================================================================
 \section{Security Analysis}
@@ -266,94 +334,170 @@ ratcheted: $s^{(i+1)} = H(s^{(i)})$ with periodic re-keying.
 \label{thm:main}
 Let $\Pi$ be the epoch-based identity scheme with:
 \begin{itemize}
-    \item PRF $F$ with security parameter $\lambda$
-    \item Epoch duration $\Delta$
-    \item $k$-overlap property with parameter $k$
-    \item $q$ total messages observed
+    \item $U = |\mathcal{U}|$ active users, each holding an independent $\lambda$-bit seed for PRF $F$
+    \item BGV encryption scheme with IND-CPA security advantage $\Adv^{\text{ind-cpa}}_{\text{BGV}}$
+    \item Polynomial ring $R = \Ring$ of cardinality $|R| = p^n \geq 2^{\lambda}$
+    \item Epoch duration $\Delta$, with constant-rate cover traffic per epoch
+    \item $k$-overlap property with parameter $k$ over $K$ buckets (with Depth-1 PIR for retrieval)
+    \item $q$ observed message tuples in $\mathcal{O}$ (and $q_{\text{pir}}$ PIR queries of $K$ selectors each)
 \end{itemize}
 
-For any PPT adversary $A$:
-\[
-\Adv^{\text{unlink}}_{\Pi}(A) \leq \Adv^{\text{prf}}_{F}(B) + \frac{q^2}{2^{\lambda}} + \frac{1}{k}
-\]
-where $B$ is a PRF adversary running in time $O(\text{time}(A))$.
+For any PPT adversary $A$, there exist PPT adversaries $B$ and $C$ running in time $O(\mathrm{time}(A))$ such that:
+\begin{enumerate}
+    \item \textbf{Cross-Epoch Binary Unlinkability}: When challenge buckets are masked by Depth-1 PIR
+    and oblivious delivery (or when $k$-overlap holds under constant-rate cover traffic across
+    distinct epochs $\epoch_1 \neq \epoch_2$ with uniform bucket masking), the binary distinguishing
+    advantage satisfies:
+    \[
+    \Adv^{\text{unlink}}_{\Pi}(A)
+    \leq U \cdot \Adv^{\text{prf}}_{F}(B)
+    + (3q + 6 + q_{\text{pir}} K) \cdot \Adv^{\text{ind-cpa}}_{\text{BGV}}(C)
+    + \frac{(q + 2)^2}{2 p^n}.
+    \]
+    \item \textbf{Intra-Bucket User Anonymity}: Whenever delivery-side bucket indices
+    $b = f(P_u(\epoch))$ are exposed within a single epoch $\epoch$, $k$-overlap and constant-rate
+    cover traffic ensure at least $k$ indistinguishable users share bucket $b$, bounding the
+    adversary's intra-bucket sender/recipient identification probability among those $k$ bucket-mates
+    by $\frac{1}{k}$ (and across distinct epochs $\epoch_1 \neq \epoch_2$, bucket assignments are
+    independent in $\{0,\ldots,K-1\}$).
+\end{enumerate}
 \end{theorem}
 
 \begin{proof}[Proof Sketch]
-We proceed via a sequence of games.
+We proceed via a sequence of games between the challenger and adversary $A$.
 
-\textbf{Game 0}: The real unlinkability game.
+\textbf{Game 0}: The real cross-epoch unlinkability game $\mathsf{Unlink}_{\Pi,A}(\lambda)$.
 
-\textbf{Game 1}: Replace $F(s_u, \cdot)$ with a truly random function $R_u(\cdot)$ for each user $u$.
-By the PRF security of $F$:
+\textbf{Game 1 (Multi-User PRF Hybrid)}: Replace $F(s_u, \cdot)$ with an independent truly
+random function $R_u : \mathbb{Z}_{\geq 0} \to R$ for each of the $U$ users $u \in \mathcal{U}$.
+Define $U + 1$ intermediate hybrids $H_0, H_1, \ldots, H_U$, where $H_j$ uses $R_u$ for the first
+$j$ users and $F(s_u, \cdot)$ for the remaining $U - j$ users. By a standard hybrid argument,
+a distinguisher between $H_{j-1}$ and $H_j$ yields a single-key PRF adversary $B$ against $F(s_{u_j}, \cdot)$
+(sampling the remaining $U-1$ seeds and all BGV keys internally). Hence:
 \[
-|\Pr[\text{Game 0} = 1] - \Pr[\text{Game 1} = 1]| \leq \Adv^{\text{prf}}_F(B)
+|\Pr[\text{Game 0} = 1] - \Pr[\text{Game 1} = 1]| \leq U \cdot \Adv^{\text{prf}}_F(B).
 \]
 
-\textbf{Game 2}: In Game 1, identities in different epochs are truly random.
-The probability that two random polynomials collide is $1/|R| = 1/p^n$.
-By a union bound over $q^2$ pairs:
+\textbf{Game 2 (Multi-Key BGV IND-CPA Hybrid over Ciphertexts)}: In Game 1, ciphertexts span
+$U + 1$ independent BGV public keys: the $U$ user routing keys $\{pk_u\}_{u \in \mathcal{U}}$
+and the Depth-1 PIR public key $pk_{\text{pir}}$. Note that cover-traffic ciphertexts produced by
+\texttt{AnonymitySet::GenerateCoverTraffic} already encrypt the zero polynomial $\Enc(0, pk, r)$
+directly. We replace the remaining $m = 3q + 6 + q_{\text{pir}} K$ ciphertexts—the $3q$ observed
+routing ciphertexts in $\mathcal{O}$, the $6$ challenge ciphertexts, and the $q_{\text{pir}} K$
+Depth-1 PIR query selectors—one by one with fresh encryptions of the all-zero polynomial $\Enc(0, pk)$.
+Because the server and adversary $A$ never possess any private key ($sk_u$ or $sk_{\text{pir}}$),
+a multi-key, multi-ciphertext hybrid over these $(U+1)$ keys and $m$ ciphertexts reduces to
+single-key BGV IND-CPA: at hybrid step $h \in \{1, \ldots, m\}$, the reduction $C$ embeds its
+single-key IND-CPA challenge public key $pk^*$ into the key slot owning the $h$-th ciphertext
+(generating the remaining $U$ key pairs internally, and using $pk^*$ directly to encrypt any
+other ciphertexts under that same key). This yields a BGV IND-CPA adversary $C$ satisfying:
 \[
-|\Pr[\text{Game 1} = 1] - \Pr[\text{Game 2} = 1]| \leq \frac{q^2}{p^n} \leq \frac{q^2}{2^{\lambda}}
+|\Pr[\text{Game 1} = 1] - \Pr[\text{Game 2} = 1]| \leq (3q + 6 + q_{\text{pir}} K) \cdot \Adv^{\text{ind-cpa}}_{\text{BGV}}(C).
 \]
+After Game 2, all ciphertexts—real routing ciphertexts, PIR query selectors, and cover-traffic
+ciphertexts—are encryptions of zero and carry zero information about plaintext identities,
+messages, or queried buckets.
 
-\textbf{Game 3}: Given truly random, non-colliding identities, the adversary must distinguish
-same-user vs different-user based only on bucket membership. With $k$-overlap, the adversary's
-best strategy is guessing within the bucket:
+\textbf{Game 3 (Identity Collision Elimination)}: In Game 2, the adversary's view depends only on
+bucket indices $f(R_u(\epoch))$ (if delivery buckets are observable) and timestamps. We abort if
+any two distinct $(u, \epoch) \neq (u', \epoch')$ pairs among the $q + 2$ message tuples yield
+the same polynomial $R_u(\epoch) = R_{u'}(\epoch')$. Since $R_u(\epoch)$ is uniform in $R$ of size
+$|R| = p^n$, a union bound over at most $\binom{q+2}{2} \leq \frac{(q+2)^2}{2}$ pairs gives:
 \[
-\Adv[\text{Game 3}] \leq \frac{1}{k}
+|\Pr[\text{Game 2} = 1] - \Pr[\text{Game 3} = 1]| \leq \frac{(q+2)^2}{2 p^n}.
 \]
+(Even under \texttt{SafeParams} with $p = 65537, n = 64$, $p^n > 2^{1024} \gg 2^{\lambda}$ for $\lambda = 128$.)
 
-Combining: $\Adv^{\text{unlink}}_{\Pi}(A) \leq \Adv^{\text{prf}}_F(B) + q^2/2^{\lambda} + 1/k$.
-\end{proof}
-
-\subsection{Achieving 6-Sigma Privacy}
-
-\begin{corollary}[Concrete Parameters for 6-Sigma]
-\label{cor:sixsigma}
-For $\Adv < 10^{-6}$ (6-sigma privacy) with:
-\begin{itemize}
-    \item $\lambda = 128$ (security parameter)
-    \item $q = 10^6$ (messages observed)
-\end{itemize}
-
-We need:
+\textbf{Game 4 (PIR-Masked Bucket & Intra-Bucket Anonymity Analysis)}: In Game 3, all
+identities are distinct uniform elements of $R$, and retrieval-side bucket accesses are already
+independent of $b$ due to Game 2's reduction on the PIR selectors. We separate the remaining
+analysis into the two guarantees of Theorem~\ref{thm:main}:
 \begin{enumerate}
-    \item \textbf{PRF term}: $\Adv^{\text{prf}}_F(B) \approx 0$ for any reasonable adversary
-
-    \item \textbf{Collision term}: $q^2/2^{\lambda} = 10^{12}/2^{128} \approx 2.9 \times 10^{-27}$ (negligible)
-
-    \item \textbf{Anonymity term}: $1/k < 10^{-6}$ requires $k > 10^6$
+    \item \emph{Cross-epoch binary distinguishing advantage}: When challenge buckets are masked by
+    Depth-1 PIR and oblivious delivery (or evaluated under $k$-overlap with constant-rate cover
+    traffic across distinct epochs $\epoch_1 \neq \epoch_2$, where $R_{\text{alice}}(\epoch_2)$ and
+    $R_{\text{carol}}(\epoch_2)$ are independent uniform values yielding identically distributed
+    bucket assignments over $\{0,\ldots,K-1\}$), the adversary's view in Game 4 is independent
+    of the challenge bit $b \in \{0,1\}$, so:
+    \[
+    \left|\Pr[b' = b \text{ in Game 4}] - \frac{1}{2}\right| = 0.
+    \]
+    \item \emph{Intra-bucket user identification}: If delivery-side bucket indices
+    $b^* = f(R_u(\epoch))$ are exposed within an epoch $\epoch$ without oblivious batching, the
+    $k$-overlap property together with constant-rate cover traffic guarantees that at least $k$
+    users share bucket $b^*$ with identical submission distributions, bounding the probability
+    of identifying a target sender or recipient among those $k$ bucket-mates by $\frac{1}{k}$.
 \end{enumerate}
 
-\textbf{Practical Relaxation}: If timing jitter provides $\sqrt{q}$ uncertainty:
-\[
-\Adv \leq \frac{1}{k} \cdot \frac{1}{\sqrt{q}} = \frac{1}{k \cdot 10^3}
-\]
+Combining the triangle inequalities across Games 0--4 yields the stated bounds.
+\end{proof}
 
-With $k = 1000$ and timing jitter over 1000 messages: $\Adv \approx 10^{-6}$.
+\subsection{Concrete Parameters and Achieving \texorpdfstring{$\epsilon < 10^{-6}$}{epsilon < 10^-6}}
+
+\begin{corollary}[Concrete Parameters for $\epsilon < 10^{-6}$]
+\label{cor:sixsigma}
+Consider $\lambda = 128$, $p = 65537$, $n \geq 64$, $U = 10^6$ users, $q = 10^6$ messages,
+and $q_{\text{pir}} K \leq 10^9$ PIR selectors:
+\begin{enumerate}
+    \item \textbf{Multi-user PRF term}: $U \cdot \Adv^{\text{prf}}_F(B) \leq 10^6 \cdot \Adv^{\text{prf}}_{\text{HMAC-SHA256}}(B) \approx 0$
+    for any PPT adversary at 128-bit key security.
+
+    \item \textbf{BGV IND-CPA term}: $(3q + 6 + q_{\text{pir}} K) \cdot \Adv^{\text{ind-cpa}}_{\text{BGV}}(C)$
+    is negligible under \texttt{HEStd\_128\_classic} Ring-LWE parameters.
+
+    \item \textbf{Collision term}: $\frac{(q+2)^2}{2 p^n} \approx \frac{10^{12}}{2 \cdot 65537^{64}} < 2^{-980} \ll 10^{-6}$
+    (and $\frac{q^2}{2^{128}} \approx 2.9 \times 10^{-27}$ even if bounded via $2^{-\lambda}$).
+
+    \item \textbf{Intra-bucket anonymity probability}: $1/k$.
+\end{enumerate}
+
+\textbf{Why $1/k$ Does Not Scale with $1/\sqrt{q}$}:
+Notice that in Theorem~\ref{thm:main}, the intra-bucket identification probability $1/k$ is \emph{independent of $q$}.
+Observing $q$ messages does not multiply the adversary's advantage by $1/\sqrt{q}$; in particular,
+the earlier heuristic claim $\Adv \leq \frac{1}{k\sqrt{q}}$ is \emph{not} implied by Theorem~\ref{thm:main}.
+Rigorously achieving $\epsilon < 10^{-6}$ therefore requires one of two architectural regimes:
+\begin{itemize}
+    \item \textbf{Single-bucket regime}: Choosing $k > 10^6$ users per bucket with constant-rate
+    cover traffic so $1/k < 10^{-6}$ directly.
+    \item \textbf{PIR + Oblivious Batching across $K$ buckets}: Using Depth-1 PIR
+    (\texttt{PIRClient}/\texttt{PIRServer}) to eliminate retrieval-side bucket leakage together with
+    oblivious delivery batching/mixing over all $K$ buckets (so delivery does not expose per-bucket
+    assignments), expanding the effective anonymity set to $U = k \cdot K \geq 10^6$ (e.g., $K = 1000$
+    buckets of size $k = 1000$).
+\end{itemize}
 \end{corollary}
 
 \subsection{Attack Analysis}
 
 \begin{lemma}[Attack 1: Ciphertext Linking]
-BGV encryption is randomized: $\Enc(P, pk, r_1) \neq \Enc(P, pk, r_2)$ for $r_1 \neq r_2$.
-Thus ciphertext equality reveals nothing about plaintext equality.
+\label{lem:ct-linking}
+BGV encryption is randomized: $\Enc(P, pk, r_1) \neq \Enc(P, pk, r_2)$ with overwhelming probability
+for fresh randomness $r_1 \neq r_2$, and ciphertexts are IND-CPA indistinguishable from $\Enc(0, pk)$.
+Thus ciphertext equality reveals nothing about plaintext identity equality.
 \end{lemma}
 
-\begin{lemma}[Attack 2: Timing Correlation]
-With epoch duration $\Delta$ and message timing uniformly distributed within epochs,
-timing provides at most $\log_2(T/\Delta)$ bits of information, where $T$ is the
-observation period. For $\Delta = 100$ms and $T = 1$ year:
-\[
-\log_2(T/\Delta) \approx \log_2(3 \times 10^{11}) \approx 38 \text{ bits}
-\]
-This is absorbed by the $k$-anonymity factor.
+\begin{lemma}[Attack 2: Timing Correlation and Honest Model Assumptions]
+\label{lem:timing}
+Real messaging traffic is not naturally uniform in time: human conversation bursts, timezone activity
+windows, and sender-recipient response latencies can correlate users across epochs if packets are
+transmitted immediately upon user action. Consequently, timing metadata is bounded \emph{only under
+explicit traffic-shaping assumptions}:
+\begin{enumerate}
+    \item \textbf{Epoch-scheduled constant-rate cover traffic}: If every active user transmits a
+    constant cadence of $\rho$ fixed-size ciphertexts (real messages padded with
+    \texttt{AnonymitySet::GenerateCoverTraffic} dummy ciphertexts) on a synchronized schedule
+    within each epoch $\Delta$, then submission timestamps within and across epochs are identically
+    distributed across all users in a bucket and leak zero user-specific timing information.
+    \item \textbf{Without constant-rate cover traffic}: If clients send only when real messages
+    occur (even with random jitter within $[0, \Delta)$), inter-arrival times and conversational
+    reply delays across epochs are \emph{not} absorbed by $k$-anonymity and remain an external
+    side channel outside Theorem~\ref{thm:main}.
+\end{enumerate}
 \end{lemma}
 
-\begin{lemma}[Attack 3: Frequency Analysis]
-Cover traffic at rate $\rho$ messages per epoch masks true communication patterns.
-With constant cover traffic, distinguishing real from cover requires breaking FHE.
+\begin{lemma}[Attack 3: Frequency and Volume Analysis]
+Cover traffic at a constant rate $\rho$ ciphertexts per epoch masks true communication rates.
+Distinguishing real routed messages from dummy cover ciphertexts requires breaking BGV IND-CPA security.
 \end{lemma}
 
 %==============================================================================
@@ -367,130 +511,228 @@ With constant cover traffic, distinguishing real from cover requires breaking FH
 \hline
 \textbf{Epoch $\Delta$} & \textbf{Advantage} & \textbf{Disadvantage} \\
 \hline
-100ms & Minimal linkable window & High key derivation overhead \\
-1 second & Good balance & Reasonable \\
-1 minute & Low overhead & Larger linkable sets \\
-1 hour & Very low overhead & More correlation possible \\
+100ms & Minimal intra-epoch linkable window & High key derivation and cover-traffic overhead \\
+1 second & Good balance (default in \texttt{CurrentEpoch}) & Requires $\pm 1$ epoch clock-skew window \\
+1 minute & Low overhead & Larger intra-epoch linkable sets \\
+1 hour & Very low overhead & Extended intra-epoch bucket correlation window \\
 \hline
 \end{tabular}
 \end{center}
 
-\textbf{Recommendation}: $\Delta = 1$ second provides a good balance.
+\textbf{Recommendation}: $\Delta = 1$ second (the default fallback in
+\texttt{RotatingPolynomialIdentity::CurrentEpoch}) balances rotation overhead and epoch window size.
 
 \subsection{Storage Requirements}
 
-For message retrieval across epochs, clients must store:
+For message derivation and retrieval across epochs, clients store per contact:
 \begin{itemize}
-    \item Current seed: 128 bits per contact
-    \item Epoch range for retrieval: 2 integers (16 bytes)
-    \item No historical seeds needed if using PRF (can recompute)
+    \item Current PRF seed: 128--256 bits per contact
+    \item Epoch window parameters: 2 integers (16 bytes)
+    \item No historical identity polynomials needed (recomputed on demand via $F(s, \epoch)$)
 \end{itemize}
 
-\textbf{Total}: $O(c \cdot 32)$ bytes for $c$ contacts.
+\textbf{Total}: $O(c)$ bytes for $c$ contacts (tens of bytes per contact).
 
 \subsection{Clock Synchronization}
 
 Clients must agree on epoch boundaries. With NTP synchronization to $\pm 50$ms and
-$\Delta = 1$s, the probability of epoch disagreement is:
-\[
-\Pr[\text{epoch mismatch}] = \frac{100\text{ms}}{1000\text{ms}} = 0.1
-\]
+$\Delta = 1$s, boundary skew can shift $\lfloor t / \Delta \rfloor$ by $\pm 1$ epoch near boundaries.
 
-\textbf{Mitigation}: Accept messages from epochs $[\epoch - 1, \epoch + 1]$.
+\textbf{Implemented Mitigation}: \texttt{RotatingPolynomialIdentity::GetAcceptedIdentities(epoch, tolerance\_epochs)}
+returns the sequence of accepted identities across $[\epoch - \text{tolerance}, \epoch + \text{tolerance}]$
+(defaulting to \texttt{tolerance\_epochs = 1}, i.e., $[\epoch - 1, \epoch + 1]$).
 
 %==============================================================================
 \section{Conclusion}
 %==============================================================================
 
-We have presented a formal security analysis of metadata privacy for FHE-based
-messaging. Our epoch-based identity rotation scheme with $k$-anonymity overlay
-achieves provable unlinkability with concrete parameters.
+We have presented a formal security analysis of metadata privacy for f2chat's two-layer FHE
+messaging architecture. Combining epoch-based HMAC-SHA256 identity rotation, $k$-overlap anonymity
+buckets with IND-CPA cover traffic, and OpenFHE-native Depth-1 PIR eliminates retrieval-side bucket
+leakage, reduces cross-epoch unlinkability to multi-user PRF security, $(U+1)$-key BGV IND-CPA security,
+and birthday collisions in $\Ring$, and bounds intra-bucket user identification by $1/k$.
 
 \textbf{Key Results}:
 \begin{itemize}
-    \item Formal unlinkability game capturing metadata privacy
-    \item Security reduction to PRF security
-    \item 6-sigma privacy with $k = 10^6$ or $k = 1000$ with timing jitter
-    \item Practical implementation in f2chat codebase
+    \item Formal cross-epoch unlinkability game distinguishing intra-epoch vs.\ cross-epoch guarantees
+    \item Explicit multi-user PRF ($U \cdot \Adv^{\text{prf}}_F$) and $(U+1)$-key BGV IND-CPA
+    ($(3q + 6 + q_{\text{pir}}K)\Adv^{\text{ind-cpa}}_{\text{BGV}}$) hybrid security reduction
+    \item Clean separation of Game 4 binary distinguishing advantage ($0$ when buckets are PIR-masked)
+    from $1/k$ intra-bucket user identification (requiring $k > 10^6$ or PIR + oblivious batching over $K$ buckets for $< 10^{-6}$, without unproved $1/\sqrt{q}$ timing claims)
+    \item Honest specification of constant-rate cover traffic assumptions for timing privacy
 \end{itemize}
 
 \textbf{Future Work}:
 \begin{itemize}
-    \item Zero-knowledge proofs for routing validity
-    \item Integration with Private Information Retrieval (PIR)
-    \item Differential privacy for cover traffic optimization
+    \item Sublinear-communication PIR (e.g., compressed query packing / multi-server PIR) to reduce $O(K)$ query size
+    \item Oblivious insertion / batching on the delivery path to eliminate $1/k$ intra-bucket leakage entirely
+    \item Zero-knowledge proofs for client-submitted ciphertext well-formedness and routing validity
+    \item Differential privacy for cover traffic scheduling under bandwidth constraints
 \end{itemize}
 
 %==============================================================================
 \appendix
-\section{Implementation Roadmap}
+\section{Implemented System APIs and Verification}
 %==============================================================================
 
-\subsection{Phase 1: Extend PolynomialIdentity}
+The scheme analyzed above is implemented across \texttt{lib/crypto/} and \texttt{lib/network/}.
+All signatures below match the codebase headers.
+
+\subsection{Rotating Polynomial Identities (\texorpdfstring{\texttt{lib/crypto/polynomial\_identity.h}}{lib/crypto/polynomial\_identity.h})}
 
 \begin{verbatim}
 // lib/crypto/polynomial_identity.h
 
 class RotatingPolynomialIdentity {
-public:
-  // Create with PRF seed
-  static absl::StatusOr<RotatingPolynomialIdentity>
-      Create(const std::string& seed);
+ public:
+  // Creates a rotating identity from a non-empty PRF seed.
+  static absl::StatusOr<RotatingPolynomialIdentity> Create(
+      const std::string& seed);
 
-  // Get identity for specific epoch
+  // Deterministically derives the polynomial identity for |epoch| using
+  // HMAC-SHA256(seed_, "f2chat-epoch:" + epoch + ":" + block).
   Polynomial GetIdentityForEpoch(int64_t epoch) const;
 
-  // Current epoch from system time
+  // Returns accepted identities for [epoch - tolerance_epochs,
+  // epoch + tolerance_epochs] to mitigate NTP clock drift.
+  std::vector<Polynomial> GetAcceptedIdentities(
+      int64_t epoch, int64_t tolerance_epochs = 1) const;
+
+  // Forward-ratchets the seed: next_seed = SHA256("f2chat-ratchet:" + seed_).
+  absl::StatusOr<RotatingPolynomialIdentity> Ratchet() const;
+
+  // Computes the current discrete epoch from wall-clock time.
+  // Defaults to a 1-second epoch duration if |epoch_duration| <= 0.
   static int64_t CurrentEpoch(absl::Duration epoch_duration);
 
-private:
-  std::string seed_;  // PRF seed (shared with contacts)
-
-  // PRF: seed x epoch -> polynomial
-  Polynomial PRF(int64_t epoch) const;
+  const std::string& seed() const { return seed_; }
 };
 \end{verbatim}
 
-\subsection{Phase 2: Anonymity Set Management}
+\subsection{Anonymity Set Management (\texorpdfstring{\texttt{lib/network/anonymity\_set.h}}{lib/network/anonymity\_set.h})}
 
 \begin{verbatim}
 // lib/network/anonymity_set.h
 
 class AnonymitySet {
-public:
-  // Compute bucket for identity
-  static int64_t ComputeBucket(
-      const Polynomial& identity, int64_t num_buckets);
+ public:
+  // Deterministically maps |identity| into [0, num_buckets - 1] via SHA-256.
+  static absl::StatusOr<int64_t> ComputeBucket(const Polynomial& identity,
+                                               int64_t num_buckets);
 
-  // Generate cover traffic
-  static std::vector<EncryptedPolynomial> GenerateCoverTraffic(
+  // Verifies the k-overlap property across user_identities.
+  static bool VerifyKOverlap(const std::vector<Polynomial>& user_identities,
+                             int64_t num_buckets,
+                             int min_k);
+
+  // Generates |count| IND-CPA ciphertexts encrypting dummy polynomials under |public_key|.
+  static absl::StatusOr<std::vector<EncryptedPolynomial>> GenerateCoverTraffic(
       int64_t bucket,
       int count,
-      const FHEContext& ctx);
+      const PublicKey& public_key,
+      const FHEContext& fhe_ctx);
 };
 \end{verbatim}
 
-\subsection{Phase 3: Test Cases}
+\subsection{Encrypted Mailbox Storage \& Depth-1 PIR (\texorpdfstring{\texttt{lib/network/}}{lib/network/})}
+
+\begin{verbatim}
+// lib/network/encrypted_mailbox.h
+
+struct MailboxEntry {
+  std::string serialized_ciphertext;
+  int64_t epoch = 0;
+};
+
+class EncryptedMailboxStorage {
+ public:
+  static absl::StatusOr<EncryptedMailboxStorage> Create(int64_t num_buckets);
+  absl::Status Store(int64_t bucket_id,
+                     const EncryptedPolynomial& routed_message,
+                     const FHEContext& fhe_ctx,
+                     int64_t epoch = 0);
+  absl::Status StoreSerialized(int64_t bucket_id,
+                               std::string serialized_ct,
+                               int64_t epoch = 0);
+  absl::StatusOr<std::vector<MailboxEntry>> GetBucketEntries(
+      int64_t bucket_id) const;
+  void ClearBucket(int64_t bucket_id);
+  int64_t num_buckets() const;
+  size_t TotalEntries() const;
+};
+
+// lib/network/pir_client.h & lib/network/pir_server.h
+
+class PIRClient {
+ public:
+  static absl::StatusOr<PIRQuery> GenerateQuery(int64_t target_bucket,
+                                                int64_t num_buckets,
+                                                const PublicKey& pir_pk,
+                                                const FHEContext& pir_ctx);
+  static absl::StatusOr<std::vector<MailboxEntry>> ExtractResponse(
+      const PIRResponse& response,
+      const PrivateKey& pir_sk,
+      const FHEContext& pir_ctx);
+  static absl::StatusOr<std::vector<EncryptedPolynomial>> ExtractCiphertexts(
+      const PIRResponse& response,
+      const PrivateKey& pir_sk,
+      const FHEContext& pir_ctx,
+      const FHEContext& routing_ctx);
+};
+
+class PIRServer {
+ public:
+  static absl::StatusOr<PIRResponse> ProcessQuery(
+      const PIRQuery& query,
+      const EncryptedMailboxStorage& storage,
+      const FHEContext& pir_ctx);
+};
+\end{verbatim}
+
+\subsection{Verification Tests (\texorpdfstring{\texttt{test/crypto/rotating\_identity\_test.cc}}{test/crypto/rotating\_identity\_test.cc})}
 
 \begin{verbatim}
 // test/crypto/rotating_identity_test.cc
 
-TEST(RotatingIdentityTest, DifferentEpochsUnlinkable) {
-  auto id = RotatingPolynomialIdentity::Create(seed);
-  auto p1 = id.GetIdentityForEpoch(0);
-  auto p2 = id.GetIdentityForEpoch(1);
+TEST(RotatingPolynomialIdentityTest, SameEpochIsDeterministicAndBounded) {
+  auto id_a_or = RotatingPolynomialIdentity::Create("alice-bob-secret-seed");
+  auto id_b_or = RotatingPolynomialIdentity::Create("alice-bob-secret-seed");
+  ASSERT_TRUE(id_a_or.ok() && id_b_or.ok());
 
-  // Statistical test: p1 and p2 should be independent
-  EXPECT_NE(p1, p2);
-  EXPECT_FALSE(AreCorrelated(p1, p2));
+  const Polynomial p1 = id_a_or->GetIdentityForEpoch(42);
+  const Polynomial p2 = id_b_or->GetIdentityForEpoch(42);
+  EXPECT_EQ(p1, p2);
 }
 
-TEST(RotatingIdentityTest, SameEpochDeterministic) {
-  auto id = RotatingPolynomialIdentity::Create(seed);
-  auto p1 = id.GetIdentityForEpoch(42);
-  auto p2 = id.GetIdentityForEpoch(42);
+TEST(RotatingPolynomialIdentityTest, DifferentEpochsAreUnlinkableAndUncorrelated) {
+  const std::string seed = "fixed-test-seed-001";
+  auto id_or = RotatingPolynomialIdentity::Create(seed);
+  ASSERT_TRUE(id_or.ok());
 
-  EXPECT_EQ(p1, p2);  // Same epoch, same identity
+  const Polynomial e0 = id_or->GetIdentityForEpoch(100);
+  const Polynomial e1 = id_or->GetIdentityForEpoch(101);
+  EXPECT_NE(e0, e1);
+  EXPECT_LT(std::abs(ComputePearsonCorrelation(e0.coefficients(),
+                                               e1.coefficients())), 0.35);
+}
+
+TEST(RotatingPolynomialIdentityTest, GetAcceptedIdentitiesCoversToleranceWindow) {
+  auto id_or = RotatingPolynomialIdentity::Create("clock-drift-seed");
+  ASSERT_TRUE(id_or.ok());
+  const std::vector<Polynomial> accepted =
+      id_or->GetAcceptedIdentities(1000, /*tolerance_epochs=*/1);
+  ASSERT_EQ(accepted.size(), 3U);
+  EXPECT_EQ(accepted[1], id_or->GetIdentityForEpoch(1000));
+}
+
+TEST(RotatingPolynomialIdentityTest, RatchetProducesDistinctUncorrelatedIdentities) {
+  auto initial_or = RotatingPolynomialIdentity::Create("ratchet-base-seed");
+  ASSERT_TRUE(initial_or.ok());
+  auto step1_or = initial_or->Ratchet();
+  ASSERT_TRUE(step1_or.ok());
+  EXPECT_NE(step1_or->seed(), initial_or->seed());
+  EXPECT_NE(step1_or->GetIdentityForEpoch(0),
+            initial_or->GetIdentityForEpoch(0));
 }
 \end{verbatim}
 
