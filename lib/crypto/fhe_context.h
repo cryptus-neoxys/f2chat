@@ -19,7 +19,9 @@
 #ifndef F2CHAT_LIB_CRYPTO_FHE_CONTEXT_H_
 #define F2CHAT_LIB_CRYPTO_FHE_CONTEXT_H_
 
+#include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 #include "lib/crypto/polynomial_params.h"
 #include "absl/status/statusor.h"
@@ -58,10 +60,11 @@ struct FHEKeyPair {
 // - Homomorphic Rotate: O(n log n) (depth-0!)
 class FHEContext {
  public:
-  // Creates FHE context with default parameters.
+  // Creates FHE context with default parameters (multiplicative depth 0).
   //
   // Initializes OpenFHE BGV scheme with:
-  // - Ring dimension: matched to RingParams::kDegree
+  // - Ring dimension: determined by OpenFHE for 128-bit security
+  // - Batch size: RingParams::kDegree
   // - Modulus: matched to RingParams::kModulus
   // - Security level: 128-bit (HEStd_128_classic)
   // - Multiplicative depth: 0 (depth-0 operations only!)
@@ -73,19 +76,37 @@ class FHEContext {
   // Performance: ~10ms (one-time setup)
   static absl::StatusOr<FHEContext> Create();
 
+  // Creates FHE context with the specified multiplicative depth.
+  //
+  // Args:
+  //   multiplicative_depth: Non-negative multiplicative depth (0 for depth-0,
+  //                         >= 1 for plaintext-ciphertext multiplication)
+  //
+  // Returns:
+  //   FHEContext instance ready for key generation and encryption
+  //   InvalidArgumentError if multiplicative_depth < 0
+  //   InternalError if OpenFHE initialization fails
+  static absl::StatusOr<FHEContext> CreateWithDepth(int multiplicative_depth);
+
   // Generates a new FHE key pair.
   //
   // Creates:
   // - Public key: For encryption by contacts
   // - Private key: For decryption (device-held only)
-  // - Evaluation keys: For homomorphic operations (rotation, etc.)
+  // - Evaluation keys: For homomorphic operations (rotation, and multiplication
+  //   when multiplicative_depth() > 0)
+  //
+  // Args:
+  //   full_rotations: If true (or RingParams::kDegree <= 256), generates all
+  //                   rotation keys ±1..±(kDegree-1). Otherwise generates
+  //                   ±1..±(kNumCharacters-1) plus power-of-2 shifts < kDegree.
   //
   // Returns:
   //   FHEKeyPair with public/private keys
   //   Error if key generation fails
   //
-  // Performance: ~50ms (generates keys for depth-0 operations)
-  absl::StatusOr<FHEKeyPair> GenerateKeyPair() const;
+  // Performance: ~50ms
+  absl::StatusOr<FHEKeyPair> GenerateKeyPair(bool full_rotations = false) const;
 
   // Encrypts polynomial coefficients.
   //
@@ -99,7 +120,8 @@ class FHEContext {
   //
   // Returns:
   //   Ciphertext (encrypted polynomial)
-  //   Error if encryption fails or coefficients.size() > ring dimension
+  //   Error if encryption fails, coefficients is empty, or
+  //   coefficients.size() > RingParams::kDegree
   //
   // Performance: O(n log n) where n = ring dimension
   absl::StatusOr<Ciphertext> Encrypt(
@@ -191,6 +213,52 @@ class FHEContext {
       const Ciphertext& ciphertext,
       int positions) const;
 
+  // Plaintext-ciphertext homomorphic operations.
+
+  // Homomorphic plaintext addition: Enc(a) + pt → Enc(a + pt).
+  //
+  // Args:
+  //   ct: Encrypted polynomial a
+  //   plaintext_slots: Plaintext slot values (size <= RingParams::kDegree)
+  //
+  // Returns:
+  //   Encrypted sum Enc(a + pt)
+  //   Error if operation fails, plaintext_slots is empty, or
+  //   plaintext_slots.size() > RingParams::kDegree
+  //
+  // Performance: O(n), depth-0
+  absl::StatusOr<Ciphertext> HomomorphicAddPlaintext(
+      const Ciphertext& ct,
+      const std::vector<int64_t>& plaintext_slots) const;
+
+  // Homomorphic plaintext multiplication: Enc(a) * pt → Enc(a * pt) slot-wise.
+  //
+  // Requires multiplicative_depth() >= 1.
+  //
+  // Args:
+  //   ct: Encrypted polynomial a
+  //   plaintext_slots: Plaintext slot values (size <= RingParams::kDegree)
+  //
+  // Returns:
+  //   Encrypted slot-wise product Enc(a * pt)
+  //   FailedPreconditionError if multiplicative_depth() < 1
+  //   Error if operation fails, plaintext_slots is empty, or
+  //   plaintext_slots.size() > RingParams::kDegree
+  //
+  // Performance: O(n), depth-1
+  absl::StatusOr<Ciphertext> HomomorphicMultiplyPlaintext(
+      const Ciphertext& ct,
+      const std::vector<int64_t>& plaintext_slots) const;
+
+  // Binary serialization helpers (using OpenFHE / cereal binary format).
+
+  absl::StatusOr<std::string> SerializeCiphertext(const Ciphertext& ct) const;
+  absl::StatusOr<Ciphertext> DeserializeCiphertext(
+      const std::string& bytes) const;
+  absl::StatusOr<std::string> SerializePublicKey(const PublicKey& pk) const;
+  absl::StatusOr<PublicKey> DeserializePublicKey(
+      const std::string& bytes) const;
+
   // Accessors.
 
   CryptoContext crypto_context() const { return crypto_context_; }
@@ -198,12 +266,15 @@ class FHEContext {
   // Ring parameters.
   int ring_dimension() const;
   int64_t modulus() const;
+  int batch_size() const { return RingParams::kDegree; }
+  int multiplicative_depth() const { return multiplicative_depth_; }
 
  private:
-  explicit FHEContext(CryptoContext crypto_context);
+  FHEContext(CryptoContext crypto_context, int multiplicative_depth);
 
   // OpenFHE crypto context (manages all FHE operations)
   CryptoContext crypto_context_;
+  int multiplicative_depth_ = 0;
 };
 
 }  // namespace f2chat

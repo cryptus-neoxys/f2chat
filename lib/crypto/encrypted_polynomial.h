@@ -8,7 +8,8 @@
 //
 // Key Properties:
 // - Server never decrypts: All operations on encrypted data only
-// - Depth-0 operations: No bootstrapping needed (add, subtract, rotate)
+// - Depth-0 core ops: Add, subtract, scalar multiply, and rotate require no
+//   bootstrapping (slot-wise MultiplyPlaintext uses depth 1)
 // - Ring homomorphisms: Operations preserve polynomial structure
 //
 // Thread Safety: Immutable after construction (thread-safe).
@@ -19,7 +20,9 @@
 #ifndef F2CHAT_LIB_CRYPTO_ENCRYPTED_POLYNOMIAL_H_
 #define F2CHAT_LIB_CRYPTO_ENCRYPTED_POLYNOMIAL_H_
 
+#include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 #include "lib/crypto/fhe_context.h"
 #include "lib/crypto/polynomial.h"
@@ -39,10 +42,10 @@ namespace f2chat {
 //   auto enc_poly = EncryptedPolynomial::Encrypt(plaintext, public_key, fhe_ctx);
 //
 //   // Homomorphic addition (server-side, blind!)
-//   auto enc_sum = enc_poly1.Add(enc_poly2);
+//   auto enc_sum = enc_poly1.Add(enc_poly2, fhe_ctx);
 //
 //   // Decrypt result (client-side only!)
-//   auto decrypted = enc_sum.Decrypt(private_key, fhe_ctx);
+//   auto decrypted = enc_sum->Decrypt(private_key, fhe_ctx);
 //
 // Thread Safety: Immutable after construction (thread-safe).
 //
@@ -87,7 +90,7 @@ class EncryptedPolynomial {
       const PrivateKey& private_key,
       const FHEContext& fhe_context) const;
 
-  // Homomorphic ring operations (all depth-0).
+  // Homomorphic ring operations.
 
   // Homomorphic addition: Enc(a) + Enc(b) → Enc(a + b).
   //
@@ -175,6 +178,52 @@ class EncryptedPolynomial {
   absl::StatusOr<EncryptedPolynomial> Negate(
       const FHEContext& fhe_context) const;
 
+  // Homomorphic plaintext addition: Enc(a) + pt → Enc(a + pt).
+  //
+  // Args:
+  //   plaintext: Plaintext polynomial to add
+  //   fhe_context: FHE crypto context
+  //
+  // Returns:
+  //   Encrypted sum
+  //   Error if operation fails
+  //
+  // Performance: O(n), depth-0
+  //
+  // Server-safe: YES
+  absl::StatusOr<EncryptedPolynomial> AddPlaintext(
+      const Polynomial& plaintext,
+      const FHEContext& fhe_context) const;
+
+  // Homomorphic plaintext multiplication: Enc(a) * pt → Enc(a * pt) slot-wise.
+  //
+  // Multiplies packed ciphertext slots by the plaintext polynomial's
+  // coefficients. Requires fhe_context.multiplicative_depth() >= 1.
+  //
+  // Args:
+  //   plaintext: Plaintext polynomial to multiply slot-wise
+  //   fhe_context: FHE crypto context (must have multiplicative_depth >= 1)
+  //
+  // Returns:
+  //   Encrypted slot-wise product
+  //   FailedPreconditionError if fhe_context.multiplicative_depth() < 1
+  //   Error if operation fails
+  //
+  // Performance: O(n), depth-1
+  //
+  // Server-safe: YES
+  absl::StatusOr<EncryptedPolynomial> MultiplyPlaintext(
+      const Polynomial& plaintext,
+      const FHEContext& fhe_context) const;
+
+  // Binary serialization helpers (using OpenFHE / cereal binary format).
+
+  absl::StatusOr<std::string> Serialize(const FHEContext& fhe_context) const;
+
+  static absl::StatusOr<EncryptedPolynomial> Deserialize(
+      const std::string& bytes,
+      const FHEContext& fhe_context);
+
   // Character projection (for wreath product attention on encrypted data).
   //
   // Projects encrypted polynomial onto character χⱼ using homomorphic DFT.
@@ -199,7 +248,7 @@ class EncryptedPolynomial {
   // Computes all character projections homomorphically.
   //
   // Returns:
-  //   Vector of encrypted projections [Enc(Proj_χ₀), ..., Enc(Proj_χₖ)]
+  //   Vector of encrypted projections [Enc(Proj_χ₀), ..., Enc(Proj_χ_{k-1})]
   //   Error if operation fails
   //
   // Performance: O(k * n log n)

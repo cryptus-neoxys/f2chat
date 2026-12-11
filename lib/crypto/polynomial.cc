@@ -3,24 +3,18 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <numbers>
+#include <utility>
+#include <vector>
+
 #include "absl/strings/str_cat.h"
+#include "lib/crypto/modular_math.h"
 
 namespace f2chat {
 
 namespace {
-// Helper: Modular reduction ensuring result in [0, p-1].
-inline int64_t Mod(int64_t value, int64_t modulus) {
-  int64_t result = value % modulus;
-  if (result < 0) result += modulus;
-  return result;
-}
-
-// Helper: Modular multiplication (avoids overflow).
-inline int64_t ModMul(int64_t a, int64_t b, int64_t modulus) {
-  return Mod(a * b, modulus);
-}
-
 // Helper: Next power of 2 (for FFT).
 inline int NextPowerOf2(int n) {
   int power = 1;
@@ -32,7 +26,7 @@ inline int NextPowerOf2(int n) {
 Polynomial::Polynomial() : coefficients_(RingParams::kDegree, 0) {}
 
 Polynomial::Polynomial(const std::vector<int64_t>& coefficients) {
-  coefficients_.reserve(RingParams::kDegree);
+  coefficients_.reserve(static_cast<size_t>(RingParams::kDegree));
 
   // Copy coefficients and reduce mod p.
   for (int64_t coeff : coefficients) {
@@ -40,18 +34,18 @@ Polynomial::Polynomial(const std::vector<int64_t>& coefficients) {
   }
 
   // Pad with zeros if needed.
-  while (coefficients_.size() < RingParams::kDegree) {
+  while (coefficients_.size() < static_cast<size_t>(RingParams::kDegree)) {
     coefficients_.push_back(0);
   }
 
   // Reduce mod (x^n + 1) if degree too high.
-  if (coefficients_.size() > RingParams::kDegree) {
+  if (coefficients_.size() > static_cast<size_t>(RingParams::kDegree)) {
     ReduceModXn();
   }
 }
 
 int64_t Polynomial::ReduceMod(int64_t value) {
-  return Mod(value, RingParams::kModulus);
+  return ModP(value, RingParams::kModulus);
 }
 
 void Polynomial::ReduceModXn() {
@@ -59,12 +53,13 @@ void Polynomial::ReduceModXn() {
   // For coefficients [c₀, ..., c_{n-1}, c_n, ..., c_{2n-1}]:
   // Result: [c₀ - c_n, c₁ - c_{n+1}, ..., c_{n-1} - c_{2n-1}]
 
-  while (coefficients_.size() > RingParams::kDegree) {
-    std::vector<int64_t> reduced(RingParams::kDegree, 0);
+  constexpr size_t kDegree = static_cast<size_t>(RingParams::kDegree);
+  while (coefficients_.size() > kDegree) {
+    std::vector<int64_t> reduced(kDegree, 0);
 
     for (size_t i = 0; i < coefficients_.size(); ++i) {
-      int pos = i % RingParams::kDegree;
-      int cycle = i / RingParams::kDegree;
+      const size_t pos = i % kDegree;
+      const size_t cycle = i / kDegree;
 
       if (cycle % 2 == 0) {
         // Even cycle: add
@@ -142,16 +137,14 @@ Polynomial Polynomial::MultiplyScalar(int64_t scalar) const {
   std::vector<int64_t> result(RingParams::kDegree);
 
   for (int i = 0; i < RingParams::kDegree; ++i) {
-    result[i] = ModMul(coefficients_[i], scalar, RingParams::kModulus);
+    result[i] = ModMulP(coefficients_[i], scalar, RingParams::kModulus);
   }
 
   return Polynomial(result);
 }
 
 Polynomial Polynomial::Rotate(int positions) const {
-  // Rotate coefficients cyclically.
-  // Positive: rotate right, negative: rotate left.
-
+  // Cyclic left slot rotation matching OpenFHE packed-slot EvalRotate(ct, positions).
   std::vector<int64_t> result(RingParams::kDegree);
   int n = RingParams::kDegree;
 
@@ -159,8 +152,7 @@ Polynomial Polynomial::Rotate(int positions) const {
   int shift = ((positions % n) + n) % n;
 
   for (int i = 0; i < n; ++i) {
-    int new_pos = (i + shift) % n;
-    result[new_pos] = coefficients_[i];
+    result[i] = coefficients_[(i + shift) % n];
   }
 
   return Polynomial(result);
@@ -178,7 +170,7 @@ Polynomial Polynomial::Negate() const {
 
 absl::StatusOr<Polynomial> Polynomial::Encode(
     const std::vector<int64_t>& values) {
-  if (values.size() > RingParams::kDegree) {
+  if (values.size() > static_cast<size_t>(RingParams::kDegree)) {
     return absl::InvalidArgumentError(absl::StrCat(
         "Too many values to encode: ", values.size(),
         " > ", RingParams::kDegree));
@@ -199,31 +191,30 @@ absl::StatusOr<Polynomial> Polynomial::ProjectToCharacter(
         " (must be 0-", RingParams::kNumCharacters - 1, ")"));
   }
 
-  // Character projection via DFT.
-  // χⱼ(k) = exp(2πijk/n) where n = kNumCharacters
-  // Proj_χⱼ(p) = (1/n) Σₖ χⱼ(k)* · p_k
+  // Exact modular DFT over Z_p (p = RingParams::kModulus, n = RingParams::kNumCharacters).
+  // Primitive n-th root of unity: omega = 3^((p-1)/n) mod p (g = 3 generates Z_p^*).
+  // Proj_j(poly)[slot] = (n^{-1} * sum_{k=0}^{n-1} omega^(j*k) * coefficients_[(slot + k) % kDegree]) mod p.
+  const int n = RingParams::kNumCharacters;
+  const int64_t modulus = RingParams::kModulus;
+  const int64_t omega = FindRootOfUnity(n, modulus);
+  const int64_t n_inv = ModInverseP(n, modulus);
 
-  int n = RingParams::kNumCharacters;
-  double factor = 1.0 / n;
+  std::vector<int64_t> chi(n);
+  const int64_t omega_j = ModPowP(omega, character_index, modulus);
+  chi[0] = 1;
+  for (int k = 1; k < n; ++k) {
+    chi[k] = ModMulP(chi[k - 1], omega_j, modulus);
+  }
 
   std::vector<int64_t> projection(RingParams::kDegree, 0);
-
-  // For each coefficient slot.
   for (int slot = 0; slot < RingParams::kDegree; ++slot) {
-    // Compute DFT component.
-    std::complex<double> sum(0.0, 0.0);
-
+    int64_t acc = 0;
     for (int k = 0; k < n; ++k) {
-      // ω = exp(-2πi/n) (note: conjugate for inverse)
-      double angle = -2.0 * std::numbers::pi * character_index * k / n;
-      std::complex<double> omega(std::cos(angle), std::sin(angle));
-
-      // Get coefficient (cycling through if slot >= n).
-      int coeff_idx = (slot * n + k) % RingParams::kDegree;
-      sum += omega * static_cast<double>(coefficients_[coeff_idx]);
+      int coeff_idx = (slot + k) % RingParams::kDegree;
+      acc = ModP(acc + ModMulP(chi[k], coefficients_[coeff_idx], modulus),
+                 modulus);
     }
-
-    projection[slot] = ReduceMod(static_cast<int64_t>(std::round(sum.real() * factor)));
+    projection[slot] = ModMulP(n_inv, acc, modulus);
   }
 
   return Polynomial(projection);

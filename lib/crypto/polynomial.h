@@ -3,8 +3,9 @@
 // Polynomial ring operations for metadata-private routing.
 //
 // This implements polynomials in Z_p[x]/(x^n + 1) where:
-// - p = 65537 (prime modulus)
-// - n = 4096 (polynomial degree)
+// - p = RingParams::kModulus (65537)
+// - n = RingParams::kDegree (64 in SafeParams, 256 in MediumParams,
+//   4096 in ProductionParams)
 //
 // All operations are depth-0 (linear algebra only), making them
 // FHE-compatible and efficient for algebraic routing.
@@ -36,7 +37,7 @@ namespace f2chat {
 // Thread Safety: Immutable after construction (thread-safe).
 //
 // Performance:
-// - Add: O(n) = O(4096)
+// - Add: O(n)
 // - Multiply: O(n log n) via FFT
 // - Rotate: O(n)
 class Polynomial {
@@ -60,7 +61,7 @@ class Polynomial {
   // Returns:
   //   Polynomial with coefficients (aᵢ + bᵢ) mod p
   //
-  // Performance: O(n) = O(4096)
+  // Performance: O(n)
   Polynomial Add(const Polynomial& other) const;
 
   // Subtraction: (a - b) mod p.
@@ -78,7 +79,7 @@ class Polynomial {
   // Returns:
   //   Polynomial product mod (x^n + 1, p)
   //
-  // Performance: O(n log n) ≈ O(49152)
+  // Performance: O(n log n)
   Polynomial Multiply(const Polynomial& other) const;
 
   // Scalar multiplication: (k * a) mod p.
@@ -92,13 +93,14 @@ class Polynomial {
   // Performance: O(n)
   Polynomial MultiplyScalar(int64_t scalar) const;
 
-  // Rotation: shift coefficients cyclically.
+  // Cyclic left slot rotation: shift coefficients cyclically to the left.
   //
-  // Rotates coefficients by `positions` to the right.
-  // Equivalent to multiplying by x^positions mod (x^n + 1).
+  // Matches OpenFHE packed-slot EvalRotate(ct, positions) direction:
+  //   result[i] = coefficients_[(i + positions) mod kDegree]
+  // (Cyclic slot rotation; Multiply handles negacyclic multiplication mod x^n + 1.)
   //
   // Args:
-  //   positions: Number of positions to rotate (can be negative)
+  //   positions: Number of slots to rotate left (negative rotates right)
   //
   // Returns:
   //   Rotated polynomial
@@ -106,8 +108,8 @@ class Polynomial {
   // Performance: O(n)
   //
   // Example:
-  //   p(x) = 1 + 2x + 3x²
-  //   Rotate(1) = 3x^{n-1} + 1 + 2x (coefficients shifted right)
+  //   p = [1, 2, 3, 0, ...]
+  //   Rotate(1) = [2, 3, 0, ..., 1]
   Polynomial Rotate(int positions) const;
 
   // Negation: (-a) mod p.
@@ -143,12 +145,12 @@ class Polynomial {
 
   // Character projection (for wreath product attention).
   //
-  // Projects polynomial onto character χⱼ using DFT.
-  // For cyclic group C_n, characters form orthogonal basis.
-  //
-  // Projection formula:
-  //   Proj_χⱼ(p) = (1/n) Σₖ χⱼ(k) · p(ωᵏ)
-  // where ω is a primitive nth root of unity.
+  // Projects polynomial onto character χⱼ using exact modular DFT over Z_p
+  // (p = RingParams::kModulus, n = RingParams::kNumCharacters), matching
+  // EncryptedPolynomial::ProjectToCharacter:
+  //   Proj_χⱼ(p)[slot] = n⁻¹ * Σₖ ω^(j*k) * p[(slot + k) mod kDegree] (mod p)
+  // where ω = 3^((p-1)/n) mod p is a primitive nth root of unity in Z_p.
+  // Satisfies Σⱼ Proj_χⱼ(p) == p identically in Z_p.
   //
   // Args:
   //   character_index: Index j (0 ≤ j < kNumCharacters)
@@ -157,16 +159,16 @@ class Polynomial {
   //   Projection onto character χⱼ
   //   Error if character_index out of range
   //
-  // Performance: O(n log n) via FFT
+  // Performance: O(kDegree * kNumCharacters)
   absl::StatusOr<Polynomial> ProjectToCharacter(
       int character_index) const;
 
   // Computes all character projections.
   //
   // Returns:
-  //   Vector of projections [Proj_χ₀(p), Proj_χ₁(p), ..., Proj_χₖ(p)]
+  //   Vector of projections [Proj_χ₀(p), Proj_χ₁(p), ..., Proj_χ_{k-1}(p)]
   //
-  // Performance: O(k * n log n) where k = kNumCharacters
+  // Performance: O(kDegree * kNumCharacters^2)
   std::vector<Polynomial> ProjectToAllCharacters() const;
 
   // Accessors.

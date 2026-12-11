@@ -16,10 +16,13 @@
 #ifndef F2CHAT_LIB_CRYPTO_ROUTING_POLYNOMIAL_H_
 #define F2CHAT_LIB_CRYPTO_ROUTING_POLYNOMIAL_H_
 
+#include <cstdint>
 #include <vector>
-#include "lib/crypto/polynomial.h"
-#include "absl/status/statusor.h"
 #include "absl/status/status.h"
+#include "absl/status/statusor.h"
+#include "lib/crypto/encrypted_polynomial.h"
+#include "lib/crypto/fhe_context.h"
+#include "lib/crypto/polynomial.h"
 
 namespace f2chat {
 
@@ -55,12 +58,16 @@ struct RoutingExample {
 // Thread Safety: All methods are thread-safe (stateless operations).
 class RoutingPolynomial {
  public:
+  // Number of polynomial slots reserved for the 64-bit mailbox ID
+  // (4 bits per slot across 16 slots = 64 bits, leaving kDegree - 16 slots
+  // for message coefficients).
+  static constexpr int kMailboxIDSlots = 16;
+
   // Encodes routing information: source → destination.
   //
   // Strategy:
-  //   - Mix source and destination polynomials algebraically
-  //   - Encode destination in specific coefficient positions
-  //   - Result polynomial "knows" where to route
+  //   - Reversible algebraic encoding: message + destination (mod p)
+  //   - Destination is recovered by subtracting recipient's polynomial ID
   //
   // Args:
   //   source_poly: Sender's polynomial ID
@@ -70,7 +77,7 @@ class RoutingPolynomial {
   // Returns:
   //   Routing polynomial R(x) that encodes destination
   //
-  // Performance: O(n log n) (polynomial multiplication)
+  // Performance: O(n)
   static Polynomial EncodeRoute(
       const Polynomial& source_poly,
       const Polynomial& destination_poly,
@@ -89,16 +96,23 @@ class RoutingPolynomial {
   //   Original message polynomial
   //   Error if extraction fails
   //
-  // Performance: O(n log n)
+  // Performance: O(n)
   static absl::StatusOr<Polynomial> ExtractMessage(
       const Polynomial& routed_poly,
       const Polynomial& my_poly_id);
 
+  // Creates uniform identity routing weights (1.0 everywhere) so that
+  // sum_j 1.0 * Proj_χⱼ(p) == p identically in Z_p.
+  static RoutingWeights CreateIdentityWeights(int num_positions,
+                                              int num_characters);
+
   // Learns routing weights from training examples.
   //
-  // Uses closed-form solve (your paper, Theorem 2.1):
-  //   w* = (A^H A)^{-1} A^H b
-  // where A = character projections, b = expected outputs.
+  // Uses Eigen::BDCSVD least-squares (with centered modular residuals in
+  // [-p/2, p/2] and exact Z_p fallback when modular wrap-around occurs):
+  //   w* = argmin ||A w - b||
+  // where A = character projections at each slot s mapped to s % num_positions,
+  // b = expected outputs.
   //
   // Args:
   //   examples: Training data (source, dest, message, expected)
@@ -107,7 +121,7 @@ class RoutingPolynomial {
   //
   // Returns:
   //   Learned routing weights
-  //   Error if solve fails (singular matrix)
+  //   Error if inputs are invalid or solve fails
   //
   // Performance: O(p * k * |examples|) where p=positions, k=characters
   static absl::StatusOr<RoutingWeights> LearnRoutingWeights(
@@ -117,8 +131,9 @@ class RoutingPolynomial {
 
   // Applies routing weights to polynomial (wreath product attention).
   //
-  // For each position p:
-  //   output[p] = Σⱼ w[p][j] * Proj_χⱼ(input)
+  // Applies across all RingParams::kDegree slots using position
+  // pos = slot % num_positions:
+  //   output[slot] = round(Σⱼ w[pos][j] * Proj_χⱼ(input)[slot]) mod p
   //
   // Args:
   //   input: Input polynomial
@@ -126,19 +141,48 @@ class RoutingPolynomial {
   //
   // Returns:
   //   Output polynomial after applying position-dependent weights
+  //   (or input unchanged if weights fail validation)
   //
-  // Performance: O(p * k * n log n) where p=positions, k=characters, n=degree
+  // Performance: O(n * k) where n=degree, k=characters
   static Polynomial ApplyRoutingWeights(
       const Polynomial& input,
       const RoutingWeights& weights);
 
- private:
-  // Helper: Extract destination mailbox ID from polynomial.
-  // Uses first k coefficients as mailbox identifier.
+  // Extracts 64-bit destination mailbox ID from the first kMailboxIDSlots
+  // coefficients (4 bits per slot).
   static int64_t ExtractMailboxID(const Polynomial& poly);
 
-  // Helper: Embed mailbox ID into polynomial coefficients.
+  // Embeds 64-bit mailbox ID into the first kMailboxIDSlots coefficients
+  // (4 bits per slot) and places message coefficients in the remaining slots.
   static Polynomial EmbedMailboxID(int64_t mailbox_id, const Polynomial& message);
+
+  // Homomorphic routing APIs (server-side blind routing over FHE ciphertexts).
+
+  // Homomorphically encodes route: Enc(message) + Enc(destination) (depth-0).
+  static absl::StatusOr<EncryptedPolynomial> HomomorphicEncodeRoute(
+      const EncryptedPolynomial& enc_source,
+      const EncryptedPolynomial& enc_destination,
+      const EncryptedPolynomial& enc_message,
+      const FHEContext& fhe_ctx);
+
+  // Homomorphically extracts message: Enc(routed) - Enc(my_poly_id) (depth-0).
+  static absl::StatusOr<EncryptedPolynomial> HomomorphicExtractMessage(
+      const EncryptedPolynomial& enc_routed,
+      const EncryptedPolynomial& enc_my_poly_id,
+      const FHEContext& fhe_ctx);
+
+  // Homomorphically applies routing weights to an encrypted polynomial.
+  //
+  // Returns InvalidArgumentError if weights are malformed or contain
+  // non-finite (NaN/Inf) entries. If weights are position-uniform across all
+  // rows (within 1e-9), executes strictly at depth-0 via MultiplyScalar + Add.
+  // If weights are position-dependent, requires
+  // fhe_ctx.multiplicative_depth() >= 1 and uses slot-wise plaintext mask
+  // multiplication (MultiplyPlaintext + Add).
+  static absl::StatusOr<EncryptedPolynomial> HomomorphicApplyRoutingWeights(
+      const EncryptedPolynomial& input,
+      const RoutingWeights& weights,
+      const FHEContext& fhe_ctx);
 };
 
 }  // namespace f2chat
