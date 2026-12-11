@@ -18,6 +18,7 @@ cmake(
     lib_source = ":all_srcs",
     out_static_libs = [
         "libOPENFHEpke_static.a",
+        "libOPENFHEbinfhe_static.a",
         "libOPENFHEcore_static.a",
     ],
     out_include_dir = "include/openfhe",
@@ -49,6 +50,7 @@ cmake(
     },
     targets = [
         "OPENFHEcore_static",
+        "OPENFHEbinfhe_static",
         "OPENFHEpke_static",
     ],
     generate_crosstool_file = True,
@@ -60,6 +62,7 @@ cmake(
         set -e
         mkdir -p $$INSTALLDIR$$/lib
         cp lib/libOPENFHEcore_static.a $$INSTALLDIR$$/lib/
+        cp lib/libOPENFHEbinfhe_static.a $$INSTALLDIR$$/lib/
         cp lib/libOPENFHEpke_static.a $$INSTALLDIR$$/lib/
         
         # Create include structure - preserve subdirectories from src/core/include
