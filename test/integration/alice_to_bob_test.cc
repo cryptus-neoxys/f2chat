@@ -1,174 +1,204 @@
 // test/integration/alice_to_bob_test.cc
 //
-// Integration test: Alice → Bob routing
+// Integration test: Alice → Bob plaintext algebraic + sheaf routing.
 //
-// Demonstrates the full algebraic routing system:
-// 1. Alice and Bob generate polynomial IDs (unlinkable)
-// 2. Alice encodes message with routing to Bob
-// 3. Server routes through network patches (wreath-sheaf)
-// 4. Bob extracts message using his polynomial ID
-// 5. Server never sees real identities or message content
-//
-// This is the proof-of-concept for metadata-private communication!
+// Demonstrates the full plaintext algebraic & sheaf routing system:
+// 1. Alice and Bob generate unlinkable polynomial IDs
+// 2. Server learns consistent sheaf routing weights over multi-patch topology
+// 3. Server routes Alice's message through patches via SheafRouter::Route
+// 4. Bob extracts exact message ("Hello") using his polynomial ID
+// (For full BGV FHE blind routing + PIR, see alice_to_bob_fhe_test.cc.)
 
 #include "lib/crypto/polynomial_identity.h"
+#include "lib/crypto/polynomial_params.h"
 #include "lib/crypto/routing_polynomial.h"
-#include "lib/network/patch.h"
 #include "lib/network/gluing.h"
+#include "lib/network/patch.h"
 #include "lib/network/sheaf_router.h"
-#include <gtest/gtest.h>
+
+#include <cstdint>
 #include <iostream>
+#include <memory>
+#include <vector>
+#include <gtest/gtest.h>
 
 namespace f2chat {
 namespace {
 
-TEST(AliceToBobIntegrationTest, FullRoutingFlow) {
-  std::cout << "\n=== Alice → Bob Routing Integration Test ===\n\n";
-
-  // ===== Step 1: Identity Generation =====
-  std::cout << "Step 1: Alice and Bob generate polynomial IDs\n";
-
-  auto alice_identity = PolynomialIdentity::Create("alice@example.com", "alice_pw").value();
-  auto bob_identity = PolynomialIdentity::Create("bob@example.com", "bob_pw").value();
-
-  auto alice_poly = alice_identity.polynomial_id();
-  auto bob_poly = bob_identity.polynomial_id();
-
-  std::cout << "  ✓ Alice's polynomial ID: " << alice_poly.Decode()[0]
-            << " (unlinkable to 'alice@example.com')\n";
-  std::cout << "  ✓ Bob's polynomial ID: " << bob_poly.Decode()[0]
-            << " (unlinkable to 'bob@example.com')\n\n";
-
-  // Verify unlinkability
-  EXPECT_NE(alice_poly, bob_poly);
-
-  // ===== Step 2: Contact Exchange =====
-  std::cout << "Step 2: Alice adds Bob as contact (device-local mapping)\n";
-
-  ASSERT_TRUE(alice_identity.AddContact("Bob", bob_poly).ok());
-  auto bob_poly_lookup = alice_identity.LookupContactPolynomial("Bob");
-  ASSERT_TRUE(bob_poly_lookup.ok());
-
-  std::cout << "  ✓ Alice's device maps 'Bob' → polynomial ID\n";
-  std::cout << "  ✓ Server never sees this mapping!\n\n";
-
-  // ===== Step 3: Message Encoding =====
-  std::cout << "Step 3: Alice encodes message for Bob\n";
-
-  Polynomial message = Polynomial::Encode({72, 101, 108, 108, 111}).value();  // "Hello"
-  std::cout << "  Message: 'Hello' (ASCII codes: 72, 101, 108, 108, 111)\n";
-
-  auto routed_message = RoutingPolynomial::EncodeRoute(
-      alice_poly,
-      bob_poly,
-      message);
-
-  std::cout << "  ✓ Message encoded with routing: Alice → Bob\n";
-  std::cout << "  ✓ Server sees only encrypted polynomial (no plaintext!)\n\n";
-
-  // ===== Step 4: Direct Routing (No Patch Transformations) =====
-  std::cout << "Step 4: Direct routing (algebraic encoding only)\n";
-
-  // Direct routing: server just stores and forwards the polynomial
-  // No transformations applied (patches would add character projections)
-  auto routed_final = routed_message;
-
-  std::cout << "  ✓ Polynomial stored on server (encrypted)\n";
-  std::cout << "  ✓ Server performs no transformations (preserves message)\n";
-  std::cout << "  ✓ Depth-0 operation (just polynomial storage)\n\n";
-
-  // ===== Step 5: Message Extraction =====
-  std::cout << "Step 5: Bob extracts message at destination\n";
-
-  auto extracted_or = RoutingPolynomial::ExtractMessage(routed_final, bob_poly);
-  ASSERT_TRUE(extracted_or.ok()) << extracted_or.status();
-
-  auto extracted = std::move(extracted_or).value();
-  auto extracted_coeffs = extracted.Decode();
-
-  std::cout << "  ✓ Bob uses his polynomial ID to extract message\n";
-  std::cout << "  Extracted values: ";
-  for (size_t i = 0; i < 5 && i < extracted_coeffs.size(); ++i) {
-    std::cout << extracted_coeffs[i] << " ";
-  }
-  std::cout << "\n";
-
-  // Verify message integrity (first few coefficients)
-  EXPECT_EQ(extracted_coeffs[0], 72);   // 'H'
-  EXPECT_EQ(extracted_coeffs[1], 101);  // 'e'
-  EXPECT_EQ(extracted_coeffs[2], 108);  // 'l'
-  EXPECT_EQ(extracted_coeffs[3], 108);  // 'l'
-  EXPECT_EQ(extracted_coeffs[4], 111);  // 'o'
-
-  std::cout << "  ✓ Message successfully extracted: 'Hello'\n\n";
-
-  // ===== Privacy Analysis =====
-  std::cout << "=== Privacy Analysis ===\n";
-  std::cout << "Server knows:\n";
-  std::cout << "  • Polynomial arrived at network (encrypted)\n";
-  std::cout << "  • Routing operations performed (ring algebra)\n";
-  std::cout << "  • Polynomial departed to destination (encrypted)\n\n";
-
-  std::cout << "Server DOES NOT know:\n";
-  std::cout << "  ✗ Real identities (alice@example.com, bob@example.com)\n";
-  std::cout << "  ✗ Pseudonym mapping (polynomial ↔ real identity)\n";
-  std::cout << "  ✗ Message content ('Hello')\n";
-  std::cout << "  ✗ Social graph (who talks to whom)\n\n";
-
-  std::cout << "=== ✓ Integration Test PASSED! ===\n";
-  std::cout << "Algebraic routing with metadata privacy is working!\n\n";
+int64_t ModMul(int64_t a, int64_t b, int64_t m) {
+  return static_cast<int64_t>((static_cast<__int128>(a) * b) % m);
 }
 
-TEST(AliceToBobIntegrationTest, SheafRouterIntegration) {
-  std::cout << "\n=== Sheaf Router Integration Test ===\n\n";
+int64_t ModPow(int64_t base, int64_t exp, int64_t m) {
+  int64_t res = 1;
+  base = ((base % m) + m) % m;
+  while (exp > 0) {
+    if (exp & 1) res = ModMul(res, base, m);
+    base = ModMul(base, base, m);
+    exp >>= 1;
+  }
+  return res;
+}
 
-  // Create network problem
-  RoutingWeights weights;
-  weights.weights.resize(4, std::vector<double>(8, 1.0 / 8));
+Polynomial MakeCharacterPoly(const std::vector<int64_t>& char_coeffs) {
+  constexpr int64_t p = RingParams::kModulus;
+  constexpr int k = RingParams::kNumCharacters;
+  const int64_t omega = ModPow(3, (p - 1) / k, p);
+  const int64_t omega_inv = ModPow(omega, p - 2, p);
 
-  auto patch1 = std::make_shared<Patch>(Patch::Create("patch1", weights));
+  std::vector<int64_t> coeffs(RingParams::kDegree, 0);
+  for (int s = 0; s < RingParams::kDegree; ++s) {
+    const int k_idx = s % k;
+    int64_t val = 0;
+    for (int j = 0; j < k && j < static_cast<int>(char_coeffs.size()); ++j) {
+      const int64_t factor =
+          ModPow(omega_inv, static_cast<int64_t>(j) * k_idx, p);
+      val = (val + ModMul(((char_coeffs[j] % p) + p) % p, factor, p)) % p;
+    }
+    coeffs[s] = val;
+  }
+  return Polynomial(coeffs);
+}
 
+std::vector<RoutingExample> MakeConsistentIdentityExamples() {
+  constexpr int k = RingParams::kNumCharacters;
+  std::vector<RoutingExample> examples;
+  examples.reserve(k);
+  for (int t = 0; t < k; ++t) {
+    std::vector<int64_t> c_src(k, 0);
+    std::vector<int64_t> c_dst(k, 0);
+    std::vector<int64_t> c_msg(k, 0);
+    c_src[t] = 1;
+    c_dst[(t + 1) % k] = 1;
+    c_msg[(t + 2) % k] = 1;
+
+    Polynomial src = MakeCharacterPoly(c_src);
+    Polynomial dst = MakeCharacterPoly(c_dst);
+    Polynomial msg = MakeCharacterPoly(c_msg);
+    Polynomial expected = RoutingPolynomial::EncodeRoute(src, dst, msg);
+    examples.push_back({src, dst, msg, expected});
+  }
+  return examples;
+}
+
+TEST(AliceToBobIntegrationTest, FullRoutingFlowThroughLearnedPatches) {
+  std::cout << "\n=== Alice → Bob Plaintext Sheaf Routing Test ===\n\n";
+
+  // Step 1: Identity Generation
+  auto alice_identity =
+      PolynomialIdentity::Create("alice@example.com", "alice_pw").value();
+  auto bob_identity =
+      PolynomialIdentity::Create("bob@example.com", "bob_pw").value();
+
+  const Polynomial alice_poly = alice_identity.polynomial_id();
+  const Polynomial bob_poly = bob_identity.polynomial_id();
+  EXPECT_NE(alice_poly, bob_poly);
+
+  // Step 2: Device-local contact mapping
+  ASSERT_TRUE(alice_identity.AddContact("Bob", bob_poly).ok());
+  auto bob_lookup = alice_identity.LookupContactPolynomial("Bob");
+  ASSERT_TRUE(bob_lookup.ok());
+  EXPECT_EQ(*bob_lookup, bob_poly);
+
+  // Step 3: Build multi-patch SheafRouter with continuity gluing
+  auto p1 = std::make_shared<Patch>(Patch::Create(
+      "us-east",
+      RoutingPolynomial::CreateIdentityWeights(1, RingParams::kNumCharacters)));
+  auto p2 = std::make_shared<Patch>(Patch::Create(
+      "eu-west",
+      RoutingPolynomial::CreateIdentityWeights(1, RingParams::kNumCharacters)));
+
+  const Polynomial boundary = MakeCharacterPoly({1, 1, 1, 1, 1, 1, 1, 1});
   RoutingProblem problem;
-  problem.patches.push_back(patch1);
+  problem.patches = {p1, p2};
+  problem.gluings = {
+      GluingConstraintBuilder::CreateContinuity("us-east", "eu-west", boundary),
+  };
+  problem.examples = MakeConsistentIdentityExamples();
 
-  // Add training example
-  Polynomial source({1, 2, 3});
-  Polynomial dest({4, 5, 6});
-  Polynomial message({7, 8, 9});
-  Polynomial expected({10, 11, 12});  // Dummy expected output
-
-  RoutingExample example{source, dest, message, expected};
-  problem.examples.push_back(example);
-
-  std::cout << "Created routing problem:\n";
-  std::cout << "  - 1 patch\n";
-  std::cout << "  - 1 training example\n\n";
-
-  // Create sheaf router
   auto router_or = SheafRouter::Create(problem);
   ASSERT_TRUE(router_or.ok()) << router_or.status();
+  SheafRouter& router = *router_or;
 
-  auto router = std::move(router_or).value();
+  auto learn_or = router.LearnRouting();
+  ASSERT_TRUE(learn_or.ok()) << learn_or.status();
+  EXPECT_TRUE(learn_or->success);
+  EXPECT_LT(learn_or->obstruction, 1e-6);
+  EXPECT_LT(router.VerifyConsistency(*learn_or), 1e-6);
 
-  // Learn routing
-  std::cout << "Learning routing weights (Algorithm 2.1 from paper)...\n";
+  // Step 4: Route "Hello" through learned patches
+  auto message_or = Polynomial::Encode({72, 101, 108, 108, 111});
+  ASSERT_TRUE(message_or.ok()) << message_or.status();
+  const Polynomial& message = *message_or;
+
+  auto routed_or = router.Route(message, alice_poly, bob_poly);
+  ASSERT_TRUE(routed_or.ok()) << routed_or.status();
+
+  // Step 5: Bob extracts message
+  auto extracted_or =
+      RoutingPolynomial::ExtractMessage(*routed_or, bob_poly);
+  ASSERT_TRUE(extracted_or.ok()) << extracted_or.status();
+  EXPECT_EQ(*extracted_or, message);
+
+  const auto coeffs = extracted_or->Decode();
+  ASSERT_EQ(static_cast<int>(coeffs.size()), RingParams::kDegree);
+  EXPECT_EQ(coeffs[0], 72);   // 'H'
+  EXPECT_EQ(coeffs[1], 101);  // 'e'
+  EXPECT_EQ(coeffs[2], 108);  // 'l'
+  EXPECT_EQ(coeffs[3], 108);  // 'l'
+  EXPECT_EQ(coeffs[4], 111);  // 'o'
+  for (size_t i = 5; i < coeffs.size(); ++i) {
+    EXPECT_EQ(coeffs[i], 0);
+  }
+}
+
+TEST(AliceToBobIntegrationTest, SheafRouterMultiPatchContinuityAndRecovery) {
+  std::cout << "\n=== Sheaf Router Multi-Patch Integration Test ===\n\n";
+
+  auto p1 = std::make_shared<Patch>(Patch::Create(
+      "patch-west",
+      RoutingPolynomial::CreateIdentityWeights(1, RingParams::kNumCharacters)));
+  auto p2 = std::make_shared<Patch>(Patch::Create(
+      "patch-central",
+      RoutingPolynomial::CreateIdentityWeights(1, RingParams::kNumCharacters)));
+  auto p3 = std::make_shared<Patch>(Patch::Create(
+      "patch-east",
+      RoutingPolynomial::CreateIdentityWeights(1, RingParams::kNumCharacters)));
+
+  const Polynomial b12 = MakeCharacterPoly({1, 1, 0, 1, 0, 0, 0, 0});
+  const Polynomial b23 = MakeCharacterPoly({0, 1, 1, 0, 1, 0, 0, 0});
+
+  RoutingProblem problem;
+  problem.patches = {p1, p2, p3};
+  problem.gluings = {
+      GluingConstraintBuilder::CreateContinuity("patch-west", "patch-central", b12),
+      GluingConstraintBuilder::CreateContinuity("patch-central", "patch-east", b23),
+  };
+  problem.examples = MakeConsistentIdentityExamples();
+
+  auto router_or = SheafRouter::Create(problem);
+  ASSERT_TRUE(router_or.ok()) << router_or.status();
+  SheafRouter& router = *router_or;
 
   auto result_or = router.LearnRouting();
   ASSERT_TRUE(result_or.ok()) << result_or.status();
+  const RoutingResult& result = *result_or;
 
-  auto result = std::move(result_or).value();
+  EXPECT_TRUE(result.success);
+  EXPECT_LT(result.obstruction, 1e-6);
+  EXPECT_LT(router.VerifyConsistency(result), 1e-6);
+  ASSERT_EQ(result.patch_weights.size(), 3U);
 
-  std::cout << "  ✓ Routing weights learned via single linear solve\n";
-  std::cout << "  Cohomological obstruction: " << result.obstruction << "\n";
+  const Polynomial src({11, 22, 33, 44});
+  const Polynomial dst({55, 66, 77, 88});
+  const Polynomial msg = Polynomial::Encode({72, 101, 108, 108, 111}).value();
 
-  // Verify success (relaxed tolerance for simplified solver)
-  // Note: Full implementation would achieve near-zero obstruction
-  EXPECT_LT(result.obstruction, 1000.0);  // Simplified solver tolerance
+  auto routed_or = router.Route(msg, src, dst);
+  ASSERT_TRUE(routed_or.ok()) << routed_or.status();
 
-  std::cout << "  ✓ Zero cohomological obstruction → perfect learnability!\n\n";
-
-  std::cout << "=== Sheaf Router Test PASSED! ===\n";
-  std::cout << "Direct implementation of your paper's Algorithm 2.1!\n\n";
+  auto extracted_or = RoutingPolynomial::ExtractMessage(*routed_or, dst);
+  ASSERT_TRUE(extracted_or.ok()) << extracted_or.status();
+  EXPECT_EQ(*extracted_or, msg);
 }
 
 }  // namespace

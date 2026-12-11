@@ -6,6 +6,7 @@ cc_test(
     srcs = ["polynomial_test.cc"],
     deps = [
         "//lib/crypto:polynomial",
+        "@com_google_absl//absl/status",
         "@googletest//:gtest_main",
     ],
 )
@@ -15,6 +16,19 @@ cc_test(
     srcs = ["polynomial_identity_test.cc"],
     deps = [
         "//lib/crypto:polynomial_identity",
+        "@com_google_absl//absl/status",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "rotating_identity_test",
+    srcs = ["rotating_identity_test.cc"],
+    deps = [
+        "//lib/crypto:polynomial",
+        "//lib/crypto:polynomial_identity",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/time",
         "@googletest//:gtest_main",
     ],
 )
@@ -27,6 +41,21 @@ cc_test(
         "//lib/crypto:encrypted_polynomial",
         "//lib/crypto:polynomial",
         "//lib/crypto:fhe_context",
+        "@com_google_absl//absl/status",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
+    name = "routing_polynomial_test",
+    srcs = ["routing_polynomial_test.cc"],
+    copts = ["-fexceptions"],  # OpenFHE requires exceptions
+    deps = [
+        "//lib/crypto:routing_polynomial",
+        "//lib/crypto:encrypted_polynomial",
+        "//lib/crypto:polynomial",
+        "//lib/crypto:fhe_context",
+        "@com_google_absl//absl/status",
         "@googletest//:gtest_main",
     ],
 )
@@ -38,7 +67,16 @@ cc_binary(
     deps = [
         "//lib/crypto:encrypted_polynomial",
         "//lib/crypto:polynomial",
+        "//lib/crypto:polynomial_identity",
+        "//lib/crypto:routing_polynomial",
         "//lib/crypto:fhe_context",
+        "//lib/network:encrypted_mailbox",
+        "//lib/network:gluing",
+        "//lib/network:patch",
+        "//lib/network:pir_client",
+        "//lib/network:pir_server",
+        "//lib/network:sheaf_router",
+        "@com_google_absl//absl/status",
         "@google_benchmark//:benchmark_main",
     ],
 )

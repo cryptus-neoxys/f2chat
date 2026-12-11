@@ -50,8 +50,8 @@ TEST(SimpleRoutingTest, AliceToBobBasic) {
 
   auto routed = RoutingPolynomial::EncodeRoute(alice_poly, bob_poly, message);
 
-  std::cout << "  ✓ Message encoded with routing info\n";
-  std::cout << "  ✓ Server sees encrypted polynomial only\n\n";
+  std::cout << "  ✓ Message encoded with algebraic routing (plaintext ring)\n";
+  std::cout << "  ✓ Algebraic encoding hides message unless Bob's polynomial ID is known\n\n";
 
   // Step 4: Extraction (Bob decodes)
   std::cout << "Step 4: Message Extraction\n";
@@ -59,25 +59,28 @@ TEST(SimpleRoutingTest, AliceToBobBasic) {
   auto extracted_or = RoutingPolynomial::ExtractMessage(routed, bob_poly);
   ASSERT_TRUE(extracted_or.ok()) << extracted_or.status();
 
-  auto extracted = extracted_or.value();
+  auto extracted = std::move(extracted_or).value();
   auto coeffs = extracted.Decode();
 
   std::cout << "  ✓ Bob extracted message using his polynomial ID\n";
   std::cout << "  Extracted values: [" << coeffs[0] << ", " << coeffs[1] << ", " << coeffs[2] << "]\n";
 
-  // Verify (note: extraction may not be perfect due to simple encoding)
-  std::cout << "  ✓ Message transmitted through algebraic routing!\n\n";
+  ASSERT_EQ(static_cast<int>(coeffs.size()), RingParams::kDegree);
+  EXPECT_EQ(coeffs[0], 42);
+  EXPECT_EQ(coeffs[1], 100);
+  EXPECT_EQ(coeffs[2], 200);
+  for (size_t i = 3; i < coeffs.size(); ++i) {
+    EXPECT_EQ(coeffs[i], 0) << "Unexpected non-zero slot at index " << i;
+  }
 
-  // Privacy summary
-  std::cout << "=== Privacy Guarantees ===\n";
-  std::cout << "Server knows:\n";
-  std::cout << "  • Polynomial arrived (encrypted)\n";
-  std::cout << "  • Ring operations performed (depth-0)\n\n";
+  std::cout << "  ✓ Message transmitted through plaintext algebraic routing!\n\n";
 
-  std::cout << "Server does NOT know:\n";
-  std::cout << "  ✗ Real identities ('alice', 'bob')\n";
-  std::cout << "  ✗ Polynomial ↔ identity mapping\n";
-  std::cout << "  ✗ Message content\n\n";
+  // Summary
+  std::cout << "=== Plaintext Algebraic Routing Summary ===\n";
+  std::cout << "Demonstrated (plaintext ring algebra; see alice_to_bob_fhe_test for FHE):\n";
+  std::cout << "  • Unlinkable polynomial ID generation & rotation\n";
+  std::cout << "  • Device-local contact mapping\n";
+  std::cout << "  • Exact EncodeRoute / ExtractMessage roundtrip over Z_p[x]/(x^n + 1)\n\n";
 
   std::cout << "=== Test PASSED ===\n\n";
 }
@@ -104,7 +107,23 @@ TEST(SimpleRoutingTest, PolynomialOperationsBasic) {
   EXPECT_EQ(sum_coeffs[1], 7);
   EXPECT_EQ(sum_coeffs[2], 9);
 
-  std::cout << "  ✓ All operations produce correct results\n\n";
+  auto diff_coeffs = diff.Decode();
+  EXPECT_EQ(diff_coeffs[0], RingParams::kModulus - 3);
+  EXPECT_EQ(diff_coeffs[1], RingParams::kModulus - 3);
+  EXPECT_EQ(diff_coeffs[2], RingParams::kModulus - 3);
+
+  auto scaled_coeffs = scaled.Decode();
+  EXPECT_EQ(scaled_coeffs[0], 10);
+  EXPECT_EQ(scaled_coeffs[1], 20);
+  EXPECT_EQ(scaled_coeffs[2], 30);
+
+  for (size_t i = 3; i < sum_coeffs.size(); ++i) {
+    EXPECT_EQ(sum_coeffs[i], 0);
+    EXPECT_EQ(diff_coeffs[i], 0);
+    EXPECT_EQ(scaled_coeffs[i], 0);
+  }
+
+  std::cout << "  ✓ All operations produce exact Z_p results\n\n";
 
   std::cout << "=== Test PASSED ===\n\n";
 }
@@ -124,7 +143,7 @@ TEST(SimpleRoutingTest, IdentityRotation) {
 
   EXPECT_NE(old_poly, new_poly);
   std::cout << "  ✓ Old and new IDs are unlinkable\n";
-  std::cout << "  ✓ Privacy preserved over time!\n\n";
+  std::cout << "  ✓ Rotated identity differs from previous epoch!\n\n";
 
   std::cout << "=== Test PASSED ===\n\n";
 }
