@@ -258,6 +258,11 @@ EncryptedPolynomial::ProjectToAllCharacters(
   return projections;
 }
 
+// Static raw ciphertext wrapper
+EncryptedPolynomial EncryptedPolynomial::FromCiphertext(Ciphertext ciphertext) {
+  return EncryptedPolynomial(std::move(ciphertext));
+}
+
 // Debug string (does NOT decrypt!)
 std::string EncryptedPolynomial::DebugString() const {
   return absl::StrFormat(

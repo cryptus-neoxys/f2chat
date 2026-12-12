@@ -108,6 +108,9 @@ class FHEContext {
   // Performance: ~50ms
   absl::StatusOr<FHEKeyPair> GenerateKeyPair(bool full_rotations = false) const;
 
+  // Generates a lightweight key pair for PIR (skips rotation key generation).
+  absl::StatusOr<FHEKeyPair> GeneratePIRKeyPair() const;
+
   // Encrypts polynomial coefficients.
   //
   // Encrypts a vector of integers (polynomial coefficients) using
@@ -250,6 +253,22 @@ class FHEContext {
       const Ciphertext& ct,
       const std::vector<int64_t>& plaintext_slots) const;
 
+  // Full-slot raw packed operations (up to slot_capacity() == ring_dimension()).
+  // Used by PIR to pack payloads across all available ring slots without
+  // cyclic kDegree replication.
+  absl::StatusOr<Ciphertext> EncryptRawSlots(
+      const std::vector<int64_t>& slots,
+      const PublicKey& public_key) const;
+  absl::StatusOr<std::vector<int64_t>> DecryptRawSlots(
+      const Ciphertext& ciphertext,
+      const PrivateKey& private_key) const;
+  absl::StatusOr<Ciphertext> HomomorphicMultiplyRawPlaintext(
+      const Ciphertext& ct,
+      const std::vector<int64_t>& slots) const;
+  absl::StatusOr<Ciphertext> HomomorphicMultiplyCiphertexts(
+      const Ciphertext& ct1,
+      const Ciphertext& ct2) const;
+
   // Binary serialization helpers (using OpenFHE / cereal binary format).
 
   absl::StatusOr<std::string> SerializeCiphertext(const Ciphertext& ct) const;
@@ -265,6 +284,7 @@ class FHEContext {
 
   // Ring parameters.
   int ring_dimension() const;
+  int slot_capacity() const { return ring_dimension(); }
   int64_t modulus() const;
   int batch_size() const { return RingParams::kDegree; }
   int multiplicative_depth() const { return multiplicative_depth_; }

@@ -259,6 +259,9 @@ class EncryptedPolynomial {
 
   // Accessors.
 
+  // Wraps an existing OpenFHE ciphertext directly (e.g., full-slot PIR chunks).
+  static EncryptedPolynomial FromCiphertext(Ciphertext ciphertext);
+
   const Ciphertext& ciphertext() const { return ciphertext_; }
 
   // For debugging/logging only (does NOT decrypt!)

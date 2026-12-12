@@ -233,7 +233,7 @@ TEST(AliceToBobFHETest, EndToEndBlindRoutingAndPIRRecovery) {
   // 7. Server processes PIRQuery blindly without learning bob_bucket.
   auto pir_resp_or = PIRServer::ProcessQuery(*query_or, storage, pir_ctx);
   ASSERT_TRUE(pir_resp_or.ok()) << pir_resp_or.status();
-  EXPECT_GT(pir_resp_or->encrypted_chunks.size(), 1U);
+  EXPECT_GE(pir_resp_or->encrypted_chunks.size(), 1U);
 
   // 8. Bob extracts inner ciphertexts, decrypts with routing_sk, runs
   // ExtractMessage with P_bob, and recovers "Hello".

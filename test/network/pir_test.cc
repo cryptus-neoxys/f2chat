@@ -43,7 +43,7 @@ TEST(PIRTest, GenerateQueryRequiresDepthOneAndValidBounds) {
   auto pir_ctx_or = FHEContext::CreateWithDepth(1);
   ASSERT_TRUE(pir_ctx_or.ok()) << pir_ctx_or.status();
   const FHEContext& pir_ctx = *pir_ctx_or;
-  auto pir_keys_or = pir_ctx.GenerateKeyPair();
+  auto pir_keys_or = pir_ctx.GeneratePIRKeyPair();
   ASSERT_TRUE(pir_keys_or.ok()) << pir_keys_or.status();
   const FHEKeyPair& pir_keys = *pir_keys_or;
 
@@ -90,7 +90,7 @@ TEST(PIRTest, ProcessQueryValidationAndEmptyStorage) {
   auto pir_ctx_or = FHEContext::CreateWithDepth(1);
   ASSERT_TRUE(pir_ctx_or.ok());
   const FHEContext& pir_ctx = *pir_ctx_or;
-  auto pir_keys_or = pir_ctx.GenerateKeyPair();
+  auto pir_keys_or = pir_ctx.GeneratePIRKeyPair();
   ASSERT_TRUE(pir_keys_or.ok());
 
   auto storage_or = EncryptedMailboxStorage::Create(3);
@@ -145,7 +145,7 @@ TEST(PIRTest, MultiBucketMultiChunkRoundtripRecoversExactInnerCiphertexts) {
   auto pir_ctx_or = FHEContext::CreateWithDepth(1);
   ASSERT_TRUE(pir_ctx_or.ok()) << pir_ctx_or.status();
   const FHEContext& pir_ctx = *pir_ctx_or;
-  auto pir_keys_or = pir_ctx.GenerateKeyPair();
+  auto pir_keys_or = pir_ctx.GeneratePIRKeyPair();
   ASSERT_TRUE(pir_keys_or.ok()) << pir_keys_or.status();
   const FHEKeyPair& pir_keys = *pir_keys_or;
 
@@ -180,7 +180,7 @@ TEST(PIRTest, MultiBucketMultiChunkRoundtripRecoversExactInnerCiphertexts) {
     ASSERT_TRUE(q0.ok());
     auto r0 = PIRServer::ProcessQuery(*q0, storage, pir_ctx);
     ASSERT_TRUE(r0.ok()) << r0.status();
-    EXPECT_GT(r0->encrypted_chunks.size(), 1U);
+    EXPECT_GE(r0->encrypted_chunks.size(), 1U);
 
     auto cts0 = PIRClient::ExtractCiphertexts(
         *r0, pir_keys.private_key, pir_ctx, routing_ctx);
@@ -194,7 +194,7 @@ TEST(PIRTest, MultiBucketMultiChunkRoundtripRecoversExactInnerCiphertexts) {
     ASSERT_TRUE(q1.ok());
     auto r1 = PIRServer::ProcessQuery(*q1, storage, pir_ctx);
     ASSERT_TRUE(r1.ok()) << r1.status();
-    EXPECT_GT(r1->encrypted_chunks.size(), 1U);
+    EXPECT_GE(r1->encrypted_chunks.size(), 1U);
 
     auto entries1 = PIRClient::ExtractResponse(*r1, pir_keys.private_key, pir_ctx);
     ASSERT_TRUE(entries1.ok()) << entries1.status();
@@ -217,7 +217,7 @@ TEST(PIRTest, MultiBucketMultiChunkRoundtripRecoversExactInnerCiphertexts) {
     ASSERT_TRUE(q2.ok());
     auto r2 = PIRServer::ProcessQuery(*q2, storage, pir_ctx);
     ASSERT_TRUE(r2.ok()) << r2.status();
-    EXPECT_GT(r2->encrypted_chunks.size(), 1U);
+    EXPECT_GE(r2->encrypted_chunks.size(), 1U);
 
     auto entries2 = PIRClient::ExtractResponse(*r2, pir_keys.private_key, pir_ctx);
     ASSERT_TRUE(entries2.ok()) << entries2.status();
@@ -242,7 +242,7 @@ TEST(PIRTest, ExtractResponseRejectsInvalidInputsAndFraming) {
   auto pir_ctx_or = FHEContext::CreateWithDepth(1);
   ASSERT_TRUE(pir_ctx_or.ok()) << pir_ctx_or.status();
   const FHEContext& pir_ctx = *pir_ctx_or;
-  auto pir_keys_or = pir_ctx.GenerateKeyPair();
+  auto pir_keys_or = pir_ctx.GeneratePIRKeyPair();
   ASSERT_TRUE(pir_keys_or.ok()) << pir_keys_or.status();
   const FHEKeyPair& pir_keys = *pir_keys_or;
 
@@ -279,30 +279,34 @@ TEST(PIRTest, ExtractResponseRejectsInvalidInputsAndFraming) {
                 .code(),
             absl::StatusCode::kInvalidArgument);
 
-  // Out-of-range byte > 255 in decrypted chunk rejected.
-  auto bad_byte_chunk_or = EncryptedPolynomial::Encrypt(
-      Polynomial({256, 0, 0, 0}), pir_keys.public_key, pir_ctx);
-  ASSERT_TRUE(bad_byte_chunk_or.ok());
+  // Out-of-range slot > 65535 (65536 ≡ -1 mod 65537) in decrypted chunk rejected.
+  auto bad_word_ct_or = pir_ctx.EncryptRawSlots(
+      std::vector<int64_t>{65536, 0, 0, 0}, pir_keys.public_key);
+  ASSERT_TRUE(bad_word_ct_or.ok());
   PIRResponse bad_byte_resp;
   bad_byte_resp.num_buckets = 1;
-  bad_byte_resp.encrypted_chunks.push_back(*bad_byte_chunk_or);
+  bad_byte_resp.encrypted_chunks.push_back(
+      EncryptedPolynomial::FromCiphertext(*bad_word_ct_or));
   EXPECT_EQ(
       PIRClient::ExtractResponse(bad_byte_resp, pir_keys.private_key, pir_ctx)
           .status()
           .code(),
       absl::StatusCode::kInternal);
 
-  // Truncated framing: header declares 1 entry of length 200 inside a single
-  // 64-byte chunk (only 48 payload bytes available after the 16B header).
-  std::vector<int64_t> truncated_slots(RingParams::kDegree, 0);
-  truncated_slots[0] = 1;    // count = 1
-  truncated_slots[12] = 200; // len = 200 > remaining bytes
-  auto trunc_chunk_or = EncryptedPolynomial::Encrypt(
-      Polynomial(truncated_slots), pir_keys.public_key, pir_ctx);
-  ASSERT_TRUE(trunc_chunk_or.ok());
+  // Truncated framing: 4-byte outer payload_bytes = 200 inside a single chunk
+  // whose inner header declares count = 1, entry len = 500 > payload.
+  std::vector<int64_t> truncated_slots(pir_ctx.slot_capacity(), 0);
+  // [payload_bytes = 200][count = 1][epoch = 0][len = 500]
+  truncated_slots[0] = 200;
+  truncated_slots[2] = 1;
+  truncated_slots[8] = 500;
+  auto trunc_ct_or =
+      pir_ctx.EncryptRawSlots(truncated_slots, pir_keys.public_key);
+  ASSERT_TRUE(trunc_ct_or.ok());
   PIRResponse trunc_resp;
   trunc_resp.num_buckets = 1;
-  trunc_resp.encrypted_chunks.push_back(*trunc_chunk_or);
+  trunc_resp.encrypted_chunks.push_back(
+      EncryptedPolynomial::FromCiphertext(*trunc_ct_or));
   EXPECT_EQ(
       PIRClient::ExtractResponse(trunc_resp, pir_keys.private_key, pir_ctx)
           .status()
@@ -312,6 +316,89 @@ TEST(PIRTest, ExtractResponseRejectsInvalidInputsAndFraming) {
   // Direct framing helper check for < 4 bytes.
   EXPECT_EQ(pir_encoding::DecodeBytesToMailboxEntries({1, 2, 3}).status().code(),
             absl::StatusCode::kInvalidArgument);
+}
+
+TEST(PIRTest, HypercubeDepth2RoundtripAcrossNineBuckets) {
+  auto routing_ctx_or = FHEContext::Create();
+  ASSERT_TRUE(routing_ctx_or.ok());
+  const FHEContext& routing_ctx = *routing_ctx_or;
+  auto routing_keys_or = routing_ctx.GenerateKeyPair();
+  ASSERT_TRUE(routing_keys_or.ok());
+  const FHEKeyPair& routing_keys = *routing_keys_or;
+
+  // Depth-1 must reject 2D Hypercube PIR queries.
+  auto pir_d1_or = FHEContext::CreateWithDepth(1);
+  ASSERT_TRUE(pir_d1_or.ok());
+  auto keys_d1_or = pir_d1_or->GeneratePIRKeyPair();
+  ASSERT_TRUE(keys_d1_or.ok());
+  EXPECT_EQ(PIRClient::GenerateHypercubeQuery(0, 9, keys_d1_or->public_key,
+                                            *pir_d1_or)
+                .status()
+                .code(),
+            absl::StatusCode::kFailedPrecondition);
+
+  // Depth-2 succeeds with 3 + 3 = 6 selectors for K = 9 buckets.
+  auto pir_d2_or = FHEContext::CreateWithDepth(2);
+  ASSERT_TRUE(pir_d2_or.ok()) << pir_d2_or.status();
+  const FHEContext& pir_ctx = *pir_d2_or;
+  auto pir_keys_or = pir_ctx.GeneratePIRKeyPair();
+  ASSERT_TRUE(pir_keys_or.ok()) << pir_keys_or.status();
+  const FHEKeyPair& pir_keys = *pir_keys_or;
+
+  constexpr int64_t kNumBuckets = 9;
+  auto storage_or = EncryptedMailboxStorage::Create(kNumBuckets);
+  ASSERT_TRUE(storage_or.ok());
+  EncryptedMailboxStorage& storage = *storage_or;
+
+  const Polynomial msg_b0 = MakeMessagePoly(5);
+  const Polynomial msg_b7_a = MakeMessagePoly(70);
+  const Polynomial msg_b7_b = MakeMessagePoly(71);
+  auto ct0 =
+      EncryptedPolynomial::Encrypt(msg_b0, routing_keys.public_key, routing_ctx);
+  auto ct7a = EncryptedPolynomial::Encrypt(
+      msg_b7_a, routing_keys.public_key, routing_ctx);
+  auto ct7b = EncryptedPolynomial::Encrypt(
+      msg_b7_b, routing_keys.public_key, routing_ctx);
+  ASSERT_TRUE(ct0.ok() && ct7a.ok() && ct7b.ok());
+
+  ASSERT_TRUE(storage.Store(0, *ct0, routing_ctx, 10).ok());
+  ASSERT_TRUE(storage.Store(7, *ct7a, routing_ctx, 70).ok());
+  ASSERT_TRUE(storage.Store(7, *ct7b, routing_ctx, 71).ok());
+
+  // Query bucket 7 (row=2, col=1) with only 3 + 3 = 6 uploaded selectors.
+  auto hq_or = PIRClient::GenerateHypercubeQuery(
+      7, kNumBuckets, pir_keys.public_key, pir_ctx);
+  ASSERT_TRUE(hq_or.ok()) << hq_or.status();
+  EXPECT_EQ(hq_or->rows, 3);
+  EXPECT_EQ(hq_or->cols, 3);
+  EXPECT_EQ(hq_or->row_selectors.size(), 3U);
+  EXPECT_EQ(hq_or->col_selectors.size(), 3U);
+
+  auto resp_or = PIRServer::ProcessHypercubeQuery(*hq_or, storage, pir_ctx);
+  ASSERT_TRUE(resp_or.ok()) << resp_or.status();
+
+  auto cts_or = PIRClient::ExtractCiphertexts(
+      *resp_or, pir_keys.private_key, pir_ctx, routing_ctx);
+  ASSERT_TRUE(cts_or.ok()) << cts_or.status();
+  ASSERT_EQ(cts_or->size(), 2U);
+
+  auto dec7a = (*cts_or)[0].Decrypt(routing_keys.private_key, routing_ctx);
+  auto dec7b = (*cts_or)[1].Decrypt(routing_keys.private_key, routing_ctx);
+  ASSERT_TRUE(dec7a.ok() && dec7b.ok());
+  EXPECT_EQ(*dec7a, msg_b7_a);
+  EXPECT_EQ(*dec7b, msg_b7_b);
+
+  // Query empty bucket 4 (row=1, col=1).
+  auto hq_empty = PIRClient::GenerateHypercubeQuery(
+      4, kNumBuckets, pir_keys.public_key, pir_ctx);
+  ASSERT_TRUE(hq_empty.ok());
+  auto resp_empty =
+      PIRServer::ProcessHypercubeQuery(*hq_empty, storage, pir_ctx);
+  ASSERT_TRUE(resp_empty.ok()) << resp_empty.status();
+  auto cts_empty = PIRClient::ExtractCiphertexts(
+      *resp_empty, pir_keys.private_key, pir_ctx, routing_ctx);
+  ASSERT_TRUE(cts_empty.ok()) << cts_empty.status();
+  EXPECT_TRUE(cts_empty->empty());
 }
 
 TEST(PIRTest, SingleBucketRoundtrip) {
@@ -325,7 +412,7 @@ TEST(PIRTest, SingleBucketRoundtrip) {
   auto pir_ctx_or = FHEContext::CreateWithDepth(1);
   ASSERT_TRUE(pir_ctx_or.ok());
   const FHEContext& pir_ctx = *pir_ctx_or;
-  auto pir_keys_or = pir_ctx.GenerateKeyPair();
+  auto pir_keys_or = pir_ctx.GeneratePIRKeyPair();
   ASSERT_TRUE(pir_keys_or.ok());
   const FHEKeyPair& pir_keys = *pir_keys_or;
 

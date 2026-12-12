@@ -176,6 +176,23 @@ absl::StatusOr<FHEKeyPair> FHEContext::GenerateKeyPair(
   }
 }
 
+absl::StatusOr<FHEKeyPair> FHEContext::GeneratePIRKeyPair() const {
+  if (!crypto_context_) {
+    return absl::FailedPreconditionError("Crypto context not initialized");
+  }
+
+  try {
+    KeyPair kp = crypto_context_->KeyGen();
+    if (multiplicative_depth_ > 0) {
+      crypto_context_->EvalMultKeyGen(kp.secretKey);
+    }
+    return FHEKeyPair{kp.publicKey, kp.secretKey};
+  } catch (const std::exception& e) {
+    return absl::InternalError(
+        absl::StrFormat("Failed to generate PIR key pair: %s", e.what()));
+  }
+}
+
 absl::StatusOr<Ciphertext> FHEContext::Encrypt(
     const std::vector<int64_t>& coefficients,
     const PublicKey& public_key) const {
@@ -426,6 +443,117 @@ absl::StatusOr<Ciphertext> FHEContext::HomomorphicMultiplyPlaintext(
   } catch (const std::exception& e) {
     return absl::InternalError(absl::StrFormat(
         "Homomorphic plaintext multiplication failed: %s", e.what()));
+  }
+}
+
+absl::StatusOr<Ciphertext> FHEContext::EncryptRawSlots(
+    const std::vector<int64_t>& slots,
+    const PublicKey& public_key) const {
+  if (!crypto_context_) {
+    return absl::FailedPreconditionError("Crypto context not initialized");
+  }
+  if (!public_key) {
+    return absl::InvalidArgumentError("Public key is null");
+  }
+  if (slots.empty()) {
+    return absl::InvalidArgumentError("Slots cannot be empty");
+  }
+  const size_t cap = static_cast<size_t>(slot_capacity());
+  if (slots.size() > cap) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Too many raw slots: %zu (max: %zu)", slots.size(), cap));
+  }
+
+  try {
+    Plaintext pt = crypto_context_->MakePackedPlaintext(slots);
+    return crypto_context_->Encrypt(public_key, pt);
+  } catch (const std::exception& e) {
+    return absl::InternalError(
+        absl::StrFormat("Raw slot encryption failed: %s", e.what()));
+  }
+}
+
+absl::StatusOr<std::vector<int64_t>> FHEContext::DecryptRawSlots(
+    const Ciphertext& ciphertext,
+    const PrivateKey& private_key) const {
+  if (!crypto_context_) {
+    return absl::FailedPreconditionError("Crypto context not initialized");
+  }
+  if (!ciphertext || !private_key) {
+    return absl::InvalidArgumentError("Ciphertext or private key is null");
+  }
+
+  try {
+    Plaintext pt;
+    const lbcrypto::DecryptResult dec_res =
+        crypto_context_->Decrypt(private_key, ciphertext, &pt);
+    if (!pt || !dec_res.isValid) {
+      return absl::InternalError(
+          "Raw slot decryption failed: invalid plaintext or decrypt result");
+    }
+
+    std::vector<int64_t> result = pt->GetPackedValue();
+    const size_t cap = static_cast<size_t>(slot_capacity());
+    if (result.size() > cap) {
+      result.resize(cap);
+    }
+    return result;
+  } catch (const std::exception& e) {
+    return absl::InternalError(
+        absl::StrFormat("Raw slot decryption failed: %s", e.what()));
+  }
+}
+
+absl::StatusOr<Ciphertext> FHEContext::HomomorphicMultiplyRawPlaintext(
+    const Ciphertext& ct,
+    const std::vector<int64_t>& slots) const {
+  if (!crypto_context_) {
+    return absl::FailedPreconditionError("Crypto context not initialized");
+  }
+  if (multiplicative_depth_ < 1) {
+    return absl::FailedPreconditionError(
+        "HomomorphicMultiplyRawPlaintext requires multiplicative_depth >= 1");
+  }
+  if (!ct) {
+    return absl::InvalidArgumentError("Ciphertext is null");
+  }
+  if (slots.empty()) {
+    return absl::InvalidArgumentError("Raw slots cannot be empty");
+  }
+  const size_t cap = static_cast<size_t>(slot_capacity());
+  if (slots.size() > cap) {
+    return absl::InvalidArgumentError(absl::StrFormat(
+        "Too many raw slots: %zu (max: %zu)", slots.size(), cap));
+  }
+
+  try {
+    Plaintext pt = crypto_context_->MakePackedPlaintext(slots);
+    return crypto_context_->EvalMult(ct, pt);
+  } catch (const std::exception& e) {
+    return absl::InternalError(absl::StrFormat(
+        "Homomorphic raw plaintext multiplication failed: %s", e.what()));
+  }
+}
+
+absl::StatusOr<Ciphertext> FHEContext::HomomorphicMultiplyCiphertexts(
+    const Ciphertext& ct1,
+    const Ciphertext& ct2) const {
+  if (!crypto_context_) {
+    return absl::FailedPreconditionError("Crypto context not initialized");
+  }
+  if (multiplicative_depth_ < 1) {
+    return absl::FailedPreconditionError(
+        "HomomorphicMultiplyCiphertexts requires multiplicative_depth >= 1");
+  }
+  if (!ct1 || !ct2) {
+    return absl::InvalidArgumentError("Input ciphertext is null");
+  }
+
+  try {
+    return crypto_context_->EvalMult(ct1, ct2);
+  } catch (const std::exception& e) {
+    return absl::InternalError(absl::StrFormat(
+        "Homomorphic ciphertext multiplication failed: %s", e.what()));
   }
 }
 
