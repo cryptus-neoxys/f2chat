@@ -16,9 +16,11 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "absl/time/time.h"
+#include "lib/crypto/aead_envelope.h"
 #include "lib/crypto/encrypted_polynomial.h"
 #include "lib/crypto/fhe_context.h"
 #include "lib/crypto/polynomial.h"
@@ -27,6 +29,7 @@
 #include "lib/crypto/routing_polynomial.h"
 #include "lib/network/anonymity_set.h"
 #include "lib/network/encrypted_mailbox.h"
+#include "lib/network/epoch_batcher.h"
 #include "lib/network/gluing.h"
 #include "lib/network/patch.h"
 #include "lib/network/pir_client.h"
@@ -277,6 +280,151 @@ TEST(AliceToBobFHETest, EndToEndBlindRoutingAndPIRRecovery) {
       hom_extracted_or->Decrypt(routing_keys.private_key, routing_ctx);
   ASSERT_TRUE(dec_hom_msg.ok()) << dec_hom_msg.status();
   EXPECT_EQ(*dec_hom_msg, message);
+}
+
+TEST(AliceToBobFHETest, EphemeralSessionFHEUnlinkableEvalKeysAndEpochBatching) {
+  const std::string shared_seed = "ephemeral-session-seed-2026";
+  const int64_t epoch = 1001;
+  auto bob_rot_id_or = RotatingPolynomialIdentity::Create(shared_seed);
+  ASSERT_TRUE(bob_rot_id_or.ok());
+  const Polynomial p_bob = bob_rot_id_or->GetIdentityForEpoch(epoch);
+  const Polynomial p_alice =
+      bob_rot_id_or->GetIdentityForEpoch(epoch + 100000);
+
+  auto routing_ctx_or = FHEContext::Create();
+  ASSERT_TRUE(routing_ctx_or.ok());
+  const FHEContext& routing_ctx = *routing_ctx_or;
+
+  // Generate two independent ephemeral FHE sessions and confirm serialized
+  // PublicKeys + keyTags are distinct (zero static EvalKey tracking!).
+  auto eph_keys_1_or = routing_ctx.GenerateKeyPair();
+  auto eph_keys_2_or = routing_ctx.GenerateKeyPair();
+  ASSERT_TRUE(eph_keys_1_or.ok() && eph_keys_2_or.ok());
+  const FHEKeyPair& eph1 = *eph_keys_1_or;
+  const FHEKeyPair& eph2 = *eph_keys_2_or;
+
+  auto pk1_ser = routing_ctx.SerializePublicKey(eph1.public_key);
+  auto pk2_ser = routing_ctx.SerializePublicKey(eph2.public_key);
+  ASSERT_TRUE(pk1_ser.ok() && pk2_ser.ok());
+  EXPECT_NE(*pk1_ser, *pk2_ser);
+  EXPECT_NE(eph1.public_key->GetKeyTag(), eph2.public_key->GetKeyTag());
+
+  // Non-identity character-weighted sheaf router (exercises real EvalRotate
+  // under ephemeral EvalRotateKey!).
+  constexpr int k = RingParams::kNumCharacters;
+  RoutingWeights non_identity;
+  non_identity.weights.assign(1, std::vector<double>(k, 1.0));
+  non_identity.weights[0][2] = 3.0;
+  auto patch0 = std::make_shared<Patch>(Patch::Create("eph-p0", non_identity));
+  RoutingProblem problem;
+  problem.patches = {patch0};
+  auto router_or = SheafRouter::Create(problem);
+  ASSERT_TRUE(router_or.ok());
+
+  std::vector<RoutingExample> examples;
+  examples.reserve(k);
+  const Polynomial zero_poly;
+  for (int t = 0; t < k; ++t) {
+    auto proj_t = Polynomial({1}).ProjectToCharacter(t);
+    ASSERT_TRUE(proj_t.ok());
+    Polynomial expected =
+        RoutingPolynomial::ApplyRoutingWeights(*proj_t, non_identity);
+    examples.push_back({zero_poly, zero_poly, *proj_t, expected});
+  }
+  auto chain_res = router_or->LearnChainRouting(examples);
+  ASSERT_TRUE(chain_res.ok()) << chain_res.status();
+  ASSERT_TRUE(chain_res->success);
+
+  // Alice encrypts under eph1.public_key and seals eph1.private_key via AEAD.
+  const Polynomial message({72, 101, 108, 108, 111});
+  auto enc_msg =
+      EncryptedPolynomial::Encrypt(message, eph1.public_key, routing_ctx);
+  auto enc_alice =
+      EncryptedPolynomial::Encrypt(p_alice, eph1.public_key, routing_ctx);
+  auto enc_bob =
+      EncryptedPolynomial::Encrypt(p_bob, eph1.public_key, routing_ctx);
+  ASSERT_TRUE(enc_msg.ok() && enc_alice.ok() && enc_bob.ok());
+
+  auto sk1_bytes_or = routing_ctx.SerializePrivateKey(eph1.private_key);
+  auto epoch_key_or = AeadEnvelope::DeriveEpochKey(shared_seed, epoch);
+  ASSERT_TRUE(sk1_bytes_or.ok() && epoch_key_or.ok());
+  auto sealed_sk_or =
+      AeadEnvelope::Seal(*epoch_key_or, *sk1_bytes_or, "f2chat-eph-sk");
+  ASSERT_TRUE(sealed_sk_or.ok());
+
+  // Server runs RouteFHE blindly under eph1 (zero PrivateKey on server!),
+  // packs (sealed_sk_capsule, serialized_routed_ct), and flushes via
+  // EpochDeliveryBatcher with uniform cover padding + CSPRNG shuffle.
+  auto routed_fhe_or =
+      router_or->RouteFHE(*enc_msg, *enc_alice, *enc_bob, routing_ctx);
+  ASSERT_TRUE(routed_fhe_or.ok()) << routed_fhe_or.status();
+  auto routed_bytes_or = routed_fhe_or->Serialize(routing_ctx);
+  ASSERT_TRUE(routed_bytes_or.ok());
+  auto bundle_or = AeadEnvelope::PackFrame(*sealed_sk_or, *routed_bytes_or);
+  ASSERT_TRUE(bundle_or.ok());
+
+  constexpr int64_t kNumBuckets = 4;
+  auto bucket_or = AnonymitySet::ComputeBucket(p_bob, kNumBuckets);
+  ASSERT_TRUE(bucket_or.ok());
+
+  auto batcher_or = EpochDeliveryBatcher::Create(kNumBuckets, 2);
+  ASSERT_TRUE(batcher_or.ok());
+  ASSERT_TRUE(batcher_or->EnqueueSerialized(*bucket_or, *bundle_or).ok());
+
+  auto storage_or = EncryptedMailboxStorage::Create(kNumBuckets);
+  ASSERT_TRUE(storage_or.ok());
+  EncryptedMailboxStorage& storage = *storage_or;
+  auto flush_or =
+      batcher_or->FlushEpochFHE(epoch, storage, eph2.public_key, routing_ctx);
+  ASSERT_TRUE(flush_or.ok()) << flush_or.status();
+  EXPECT_EQ(flush_or->entries_per_bucket, 2U);
+
+  // Bob retrieves his bucket via Depth-2 2D Hypercube PIR (2+2 = 4 selectors).
+  auto pir_ctx_or = FHEContext::CreateWithDepth(2);
+  ASSERT_TRUE(pir_ctx_or.ok());
+  const FHEContext& pir_ctx = *pir_ctx_or;
+  auto pir_keys_or = pir_ctx.GeneratePIRKeyPair();
+  ASSERT_TRUE(pir_keys_or.ok());
+  auto hq_or = PIRClient::GenerateHypercubeQuery(
+      *bucket_or, kNumBuckets, pir_keys_or->public_key, pir_ctx);
+  ASSERT_TRUE(hq_or.ok());
+  auto resp_or = PIRServer::ProcessHypercubeQuery(*hq_or, storage, pir_ctx);
+  ASSERT_TRUE(resp_or.ok()) << resp_or.status();
+  auto entries_or =
+      PIRClient::ExtractResponse(*resp_or, pir_keys_or->private_key, pir_ctx);
+  ASSERT_TRUE(entries_or.ok());
+  ASSERT_EQ(entries_or->size(), 2U);
+
+  // Bob finds the entry whose AEAD capsule opens, recovers sk_eph1, decrypts
+  // the routed ciphertext, and verifies against plaintext SheafRouter::Route.
+  auto expected_routed_or = router_or->Route(message, p_alice, p_bob);
+  ASSERT_TRUE(expected_routed_or.ok());
+
+  int recovered = 0;
+  for (const auto& entry : *entries_or) {
+    std::string capsule;
+    std::string ct_bytes;
+    if (!AeadEnvelope::UnpackFrame(entry.serialized_ciphertext, &capsule,
+                                   &ct_bytes)
+             .ok()) {
+      continue;
+    }
+    auto sk_plain_or =
+        AeadEnvelope::Open(*epoch_key_or, capsule, "f2chat-eph-sk");
+    if (!sk_plain_or.ok()) {
+      continue;
+    }
+    auto sk_eph_or = routing_ctx.DeserializePrivateKey(*sk_plain_or);
+    ASSERT_TRUE(sk_eph_or.ok());
+    auto enc_routed_recovered =
+        EncryptedPolynomial::Deserialize(ct_bytes, routing_ctx);
+    ASSERT_TRUE(enc_routed_recovered.ok());
+    auto dec_routed = enc_routed_recovered->Decrypt(*sk_eph_or, routing_ctx);
+    ASSERT_TRUE(dec_routed.ok());
+    EXPECT_EQ(*dec_routed, *expected_routed_or);
+    ++recovered;
+  }
+  EXPECT_EQ(recovered, 1);
 }
 
 }  // namespace

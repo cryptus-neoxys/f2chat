@@ -5,6 +5,8 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -165,6 +167,91 @@ uint64_t ReadBigEndian64(const uint8_t* bytes) {
     value = (value << 8) | static_cast<uint64_t>(bytes[i]);
   }
   return value;
+}
+
+void SecureZero(void* ptr, size_t len) {
+  if (ptr == nullptr || len == 0) return;
+  volatile uint8_t* p = static_cast<volatile uint8_t*>(ptr);
+  for (size_t i = 0; i < len; ++i) {
+    p[i] = 0;
+  }
+}
+
+bool ConstantTimeEqual(const uint8_t* a, const uint8_t* b, size_t len) {
+  if (len == 0) return true;
+  if (a == nullptr || b == nullptr) return false;
+  uint8_t diff = 0;
+  for (size_t i = 0; i < len; ++i) {
+    diff |= static_cast<uint8_t>(a[i] ^ b[i]);
+  }
+  return diff == 0;
+}
+
+void FillRandomBytes(uint8_t* out, size_t len) {
+  if (out == nullptr || len == 0) return;
+  std::ifstream urandom("/dev/urandom", std::ios::in | std::ios::binary);
+  if (urandom.is_open()) {
+    urandom.read(reinterpret_cast<char*>(out),
+                 static_cast<std::streamsize>(len));
+    if (urandom.gcount() == static_cast<std::streamsize>(len)) {
+      std::random_device rd;
+      for (size_t i = 0; i < len; i += 4) {
+        const uint32_t mix = rd();
+        for (size_t b = 0; b < 4 && (i + b) < len; ++b) {
+          out[i + b] ^= static_cast<uint8_t>((mix >> (8 * b)) & 0xFFu);
+        }
+      }
+      return;
+    }
+  }
+  std::random_device rd;
+  for (size_t i = 0; i < len; i += 4) {
+    const uint32_t w = rd();
+    for (size_t b = 0; b < 4 && (i + b) < len; ++b) {
+      out[i + b] = static_cast<uint8_t>((w >> (8 * b)) & 0xFFu);
+    }
+  }
+}
+
+std::vector<uint8_t> Pbkdf2HmacSha256(const std::string& password,
+                                      const std::vector<uint8_t>& salt,
+                                      uint32_t iterations,
+                                      size_t dk_len) {
+  if (dk_len == 0 || iterations == 0) {
+    return {};
+  }
+  constexpr size_t kHlen = 32;
+  const size_t num_blocks = (dk_len + kHlen - 1) / kHlen;
+  std::vector<uint8_t> dk;
+  dk.reserve(num_blocks * kHlen);
+
+  for (size_t block_idx = 1; block_idx <= num_blocks; ++block_idx) {
+    std::string salt_block(reinterpret_cast<const char*>(salt.data()),
+                           salt.size());
+    salt_block.push_back(static_cast<char>((block_idx >> 24) & 0xFFu));
+    salt_block.push_back(static_cast<char>((block_idx >> 16) & 0xFFu));
+    salt_block.push_back(static_cast<char>((block_idx >> 8) & 0xFFu));
+    salt_block.push_back(static_cast<char>(block_idx & 0xFFu));
+
+    std::array<uint8_t, 32> u = HmacSha256(password, salt_block);
+    std::array<uint8_t, 32> t = u;
+
+    for (uint32_t iter = 1; iter < iterations; ++iter) {
+      std::string u_str(reinterpret_cast<const char*>(u.data()), u.size());
+      u = HmacSha256(password, u_str);
+      for (size_t k = 0; k < kHlen; ++k) {
+        t[k] ^= u[k];
+      }
+      SecureZero(u_str.data(), u_str.size());
+    }
+
+    dk.insert(dk.end(), t.begin(), t.end());
+    SecureZero(u.data(), u.size());
+    SecureZero(t.data(), t.size());
+  }
+
+  dk.resize(dk_len);
+  return dk;
 }
 
 }  // namespace f2chat

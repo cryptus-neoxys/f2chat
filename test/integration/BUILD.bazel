@@ -32,6 +32,7 @@ cc_test(
     srcs = ["alice_to_bob_fhe_test.cc"],
     copts = ["-fexceptions"],  # OpenFHE requires exceptions
     deps = [
+        "//lib/crypto:aead_envelope",
         "//lib/crypto:encrypted_polynomial",
         "//lib/crypto:fhe_context",
         "//lib/crypto:polynomial",
@@ -39,6 +40,7 @@ cc_test(
         "//lib/crypto:routing_polynomial",
         "//lib/network:anonymity_set",
         "//lib/network:encrypted_mailbox",
+        "//lib/network:epoch_batcher",
         "//lib/network:gluing",
         "//lib/network:patch",
         "//lib/network:pir_client",

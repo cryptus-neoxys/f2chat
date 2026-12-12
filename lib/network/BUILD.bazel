@@ -88,6 +88,7 @@ cc_library(
         ":encrypted_mailbox",
         "//lib/crypto:encrypted_polynomial",
         "//lib/crypto:fhe_context",
+        "//lib/crypto:modular_math",
         "//lib/crypto:polynomial",
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
@@ -110,6 +111,26 @@ cc_library(
         "@com_google_absl//absl/status",
         "@com_google_absl//absl/status:statusor",
         "@com_google_absl//absl/strings",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
+    name = "epoch_batcher",
+    hdrs = ["epoch_batcher.h"],
+    srcs = ["epoch_batcher.cc"],
+    copts = ["-fexceptions"],
+    deps = [
+        ":anonymity_set",
+        ":encrypted_mailbox",
+        "//lib/crypto:aead_envelope",
+        "//lib/crypto:encrypted_polynomial",
+        "//lib/crypto:fhe_context",
+        "//lib/crypto:sha256",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
     ],
     visibility = ["//visibility:public"],
 )

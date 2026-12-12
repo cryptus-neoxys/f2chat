@@ -86,3 +86,21 @@ cc_test(
         "@googletest//:gtest_main",
     ],
 )
+
+cc_test(
+    name = "epoch_batcher_test",
+    srcs = ["epoch_batcher_test.cc"],
+    copts = ["-fexceptions"],
+    deps = [
+        "//lib/crypto:aead_envelope",
+        "//lib/crypto:encrypted_polynomial",
+        "//lib/crypto:fhe_context",
+        "//lib/crypto:polynomial",
+        "//lib/network:encrypted_mailbox",
+        "//lib/network:epoch_batcher",
+        "//lib/network:pir_client",
+        "//lib/network:pir_server",
+        "@com_google_absl//absl/status",
+        "@googletest//:gtest_main",
+    ],
+)

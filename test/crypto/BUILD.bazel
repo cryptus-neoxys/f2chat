@@ -22,6 +22,17 @@ cc_test(
 )
 
 cc_test(
+    name = "aead_envelope_test",
+    srcs = ["aead_envelope_test.cc"],
+    deps = [
+        "//lib/crypto:aead_envelope",
+        "//lib/crypto:sha256",
+        "@com_google_absl//absl/status",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "rotating_identity_test",
     srcs = ["rotating_identity_test.cc"],
     deps = [

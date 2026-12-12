@@ -579,6 +579,17 @@ absl::StatusOr<PublicKey> FHEContext::DeserializePublicKey(
       bytes, crypto_context_, "PublicKey");
 }
 
+absl::StatusOr<std::string> FHEContext::SerializePrivateKey(
+    const PrivateKey& sk) const {
+  return SerializeBinaryObject(sk, crypto_context_, "PrivateKey");
+}
+
+absl::StatusOr<PrivateKey> FHEContext::DeserializePrivateKey(
+    const std::string& bytes) const {
+  return DeserializeBinaryObject<PrivateKey>(
+      bytes, crypto_context_, "PrivateKey");
+}
+
 // Accessors
 
 int FHEContext::ring_dimension() const {

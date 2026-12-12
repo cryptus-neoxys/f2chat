@@ -278,6 +278,12 @@ class FHEContext {
   absl::StatusOr<PublicKey> DeserializePublicKey(
       const std::string& bytes) const;
 
+  // Client-side only: serializes/deserializes PrivateKey (used for ephemeral
+  // session key wrapping and encrypted local keystores; never called on server).
+  absl::StatusOr<std::string> SerializePrivateKey(const PrivateKey& sk) const;
+  absl::StatusOr<PrivateKey> DeserializePrivateKey(
+      const std::string& bytes) const;
+
   // Accessors.
 
   CryptoContext crypto_context() const { return crypto_context_; }
