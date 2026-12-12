@@ -20,6 +20,8 @@
 #define F2CHAT_LIB_NETWORK_SHEAF_ROUTER_H_
 
 #include <memory>
+#include <string>
+#include <unordered_map>
 #include <vector>
 #include "lib/crypto/encrypted_polynomial.h"
 #include "lib/crypto/fhe_context.h"
@@ -35,8 +37,12 @@ struct RoutingProblem {
   std::vector<std::shared_ptr<Patch>> patches;
   std::vector<GluingConstraint> gluings;
 
-  // Training examples (for learning routing weights)
+  // Shared global training examples (applied to every patch section).
   std::vector<RoutingExample> examples;
+
+  // Optional per-patch local section examples keyed by `patch_id`.
+  // Enables true sheaf local-section training coupled via boundary gluings.
+  std::unordered_map<std::string, std::vector<RoutingExample>> patch_examples;
 };
 
 // Result of routing solve.
@@ -47,6 +53,13 @@ struct RoutingResult {
   // Cohomological obstruction (residual error)
   // Zero → perfect learnability & consistency
   double obstruction = 0.0;
+
+  // Exact F_p global section degree of freedom: total_vars - rank_F_p(A).
+  int h0_dimension = 0;
+
+  // Exact F_p obstruction count (inconsistent coboundary rows modulo p).
+  // Zero iff an exact global section exists over F_p.
+  int h1_obstruction_rank = 0;
 
   // Was the solve successful?
   bool success = false;
@@ -84,6 +97,12 @@ class SheafRouter {
   //
   // Performance: O(n³) for matrix inversion (one-time cost)
   absl::StatusOr<RoutingResult> LearnRouting();
+
+  // Learns sequential multi-hop chain composition φ_{M-1} ∘ ... ∘ φ_0 = T
+  // over F_p using character-diagonal factorization (requires num_positions == 1
+  // uniform character weights per patch, preserving boundary gluings).
+  absl::StatusOr<RoutingResult> LearnChainRouting(
+      const std::vector<RoutingExample>& chain_examples);
 
   // Routes polynomial through network using learned weights.
   //

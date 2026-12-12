@@ -310,14 +310,7 @@ TEST_F(RoutingPolynomialFHETest, HomomorphicApplyRoutingWeightsUniformDepth0) {
 
   const Polynomial pt_out =
       RoutingPolynomial::ApplyRoutingWeights(input, uniform_weights);
-  const auto dec_coeffs = dec_out->Decode();
-  const auto pt_coeffs = pt_out.Decode();
-
-  const int non_wrap_limit = RingParams::kDegree - RingParams::kNumCharacters;
-  for (int s = 0; s < non_wrap_limit; ++s) {
-    EXPECT_EQ(dec_coeffs[s], pt_coeffs[s])
-        << "Uniform Depth-0 FHE routing mismatch at slot " << s;
-  }
+  EXPECT_EQ(*dec_out, pt_out);
 }
 
 TEST_F(RoutingPolynomialFHETest, HomomorphicApplyRoutingWeightsPositionDependent) {
@@ -363,14 +356,7 @@ TEST_F(RoutingPolynomialFHETest, HomomorphicApplyRoutingWeightsPositionDependent
 
   const Polynomial pt_out =
       RoutingPolynomial::ApplyRoutingWeights(input, pos_weights);
-  const auto dec_coeffs = dec_out_d1->Decode();
-  const auto pt_coeffs = pt_out.Decode();
-
-  const int non_wrap_limit = RingParams::kDegree - RingParams::kNumCharacters;
-  for (int s = 0; s < non_wrap_limit; ++s) {
-    EXPECT_EQ(dec_coeffs[s], pt_coeffs[s])
-        << "Position-dependent Depth-1 FHE routing mismatch at slot " << s;
-  }
+  EXPECT_EQ(*dec_out_d1, pt_out);
 }
 
 }  // namespace

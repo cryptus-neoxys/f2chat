@@ -4,6 +4,7 @@
 
 #include "lib/crypto/fhe_context.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -68,6 +69,33 @@ absl::StatusOr<T> DeserializeBinaryObject(
     return absl::InternalError(
         absl::StrFormat("Failed to deserialize %s: %s", label, e.what()));
   }
+}
+
+// Expands a degree-N vector across the ring's packed SIMD slots so that
+// OpenFHE's cyclic half-ring automorphisms wrap modulo RingParams::kDegree.
+std::vector<int64_t> ExpandToRingSlots(const std::vector<int64_t>& values,
+                                       const CryptoContext& crypto_context) {
+  const size_t deg = static_cast<size_t>(RingParams::kDegree);
+  std::vector<int64_t> block(deg, 0);
+  const size_t copy_len = std::min(deg, values.size());
+  for (size_t i = 0; i < copy_len; ++i) {
+    block[i] = values[i];
+  }
+
+  const size_t ring_dim =
+      crypto_context ? static_cast<size_t>(crypto_context->GetRingDimension())
+                     : 0;
+  // In power-of-2 cyclotomic BGV, PackedEncoding splits slots into two halves
+  // of size ring_dim / 2. Replicating across all ring_dim slots makes
+  // EvalRotate wrap cleanly modulo kDegree whenever (ring_dim / 2) % deg == 0.
+  if (ring_dim >= 2 * deg && ((ring_dim / 2) % deg == 0)) {
+    std::vector<int64_t> expanded(ring_dim);
+    for (size_t i = 0; i < ring_dim; ++i) {
+      expanded[i] = block[i % deg];
+    }
+    return expanded;
+  }
+  return block;
 }
 
 }  // namespace
@@ -167,8 +195,10 @@ absl::StatusOr<Ciphertext> FHEContext::Encrypt(
   }
 
   try {
-    // Create a packed plaintext from coefficients
-    Plaintext pt = crypto_context_->MakePackedPlaintext(coefficients);
+    // Replicate across cyclotomic ring slots so rotations wrap mod kDegree.
+    const std::vector<int64_t> packed_slots =
+        ExpandToRingSlots(coefficients, crypto_context_);
+    Plaintext pt = crypto_context_->MakePackedPlaintext(packed_slots);
     
     // Encrypt using the public key
     Ciphertext ct = crypto_context_->Encrypt(public_key, pt);
@@ -356,7 +386,9 @@ absl::StatusOr<Ciphertext> FHEContext::HomomorphicAddPlaintext(
   }
 
   try {
-    Plaintext pt = crypto_context_->MakePackedPlaintext(plaintext_slots);
+    const std::vector<int64_t> packed_slots =
+        ExpandToRingSlots(plaintext_slots, crypto_context_);
+    Plaintext pt = crypto_context_->MakePackedPlaintext(packed_slots);
     return crypto_context_->EvalAdd(ct, pt);
   } catch (const std::exception& e) {
     return absl::InternalError(
@@ -387,7 +419,9 @@ absl::StatusOr<Ciphertext> FHEContext::HomomorphicMultiplyPlaintext(
   }
 
   try {
-    Plaintext pt = crypto_context_->MakePackedPlaintext(plaintext_slots);
+    const std::vector<int64_t> packed_slots =
+        ExpandToRingSlots(plaintext_slots, crypto_context_);
+    Plaintext pt = crypto_context_->MakePackedPlaintext(packed_slots);
     return crypto_context_->EvalMult(ct, pt);
   } catch (const std::exception& e) {
     return absl::InternalError(absl::StrFormat(

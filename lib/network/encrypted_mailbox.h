@@ -83,12 +83,8 @@ class EncryptedMailbox {
  public:
   // Computes a deterministic Depth-0 homomorphic mailbox projection tag using
   // character-0 DFT projection (strictly server-safe, never decrypts).
-  //
-  // Note: OpenFHE BGV EvalRotate shifts across the full ring dimension rather
-  // than wrapping modulo RingParams::kDegree, so slots
-  // [0, RingParams::kDegree - RingParams::kNumCharacters) match plaintext
-  // Polynomial::ProjectToCharacter(0) identically, while the trailing
-  // RingParams::kNumCharacters slots may differ from cyclic kDegree wraparound.
+  // Matches plaintext Polynomial::ProjectToCharacter(0) across all
+  // RingParams::kDegree slots when FHEContext cyclically replicates slots.
   static absl::StatusOr<EncryptedPolynomial> ComputeMailboxID_FHE(
       const EncryptedPolynomial& enc_dest_poly,
       const FHEContext& fhe_ctx);

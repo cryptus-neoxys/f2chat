@@ -106,11 +106,60 @@ double ModularSquaredPolyError(const Polynomial& a, const Polynomial& b) {
   return sq_err;
 }
 
+void AppendExampleRowsForPatch(
+    const RoutingExample& example,
+    size_t patch_idx,
+    const SystemLayout& layout,
+    std::vector<std::vector<double>>& A,
+    std::vector<double>& b) {
+  constexpr int kNumChars = RingParams::kNumCharacters;
+  Polynomial encoded = RoutingPolynomial::EncodeRoute(
+      example.source_poly, example.destination_poly, example.message_poly);
+  auto projs = encoded.ProjectToAllCharacters();
+  auto proj_coeffs = DecodeAll(projs);
+  auto expected_coeffs = example.expected_output.Decode();
+
+  const int p_m = layout.patch_positions[patch_idx];
+  for (int s = 0; s < RingParams::kDegree; ++s) {
+    const int pos = s % p_m;
+    std::vector<double> row(layout.total_vars, 0.0);
+    for (int j = 0; j < kNumChars && j < static_cast<int>(proj_coeffs.size());
+         ++j) {
+      if (s < static_cast<int>(proj_coeffs[j].size())) {
+        row[layout.patch_offsets[patch_idx] + pos * kNumChars + j] =
+            CenteredMod(proj_coeffs[j][s]);
+      }
+    }
+    A.push_back(std::move(row));
+    const double target = (s < static_cast<int>(expected_coeffs.size()))
+                              ? CenteredMod(expected_coeffs[s])
+                              : 0.0;
+    b.push_back(target);
+  }
+}
+
+void BuildIntegerSystem(const std::vector<std::vector<double>>& A_sheaf,
+                        const std::vector<double>& b_sheaf,
+                        int total_vars,
+                        std::vector<std::vector<int64_t>>* a_int,
+                        std::vector<int64_t>* b_int) {
+  a_int->assign(A_sheaf.size(), std::vector<int64_t>(total_vars, 0));
+  b_int->assign(A_sheaf.size(), 0);
+  for (size_t i = 0; i < A_sheaf.size(); ++i) {
+    for (int j = 0; j < total_vars && j < static_cast<int>(A_sheaf[i].size());
+         ++j) {
+      (*a_int)[i][j] = std::llround(A_sheaf[i][j]);
+    }
+    (*b_int)[i] = (i < b_sheaf.size()) ? std::llround(b_sheaf[i]) : 0;
+  }
+}
+
 double ComputeSequentialObstruction(
     const RoutingProblem& problem,
     const std::vector<RoutingWeights>& patch_weights,
     double tolerance,
-    bool* gluing_ok) {
+    bool* gluing_ok,
+    const std::vector<RoutingExample>* chain_examples = nullptr) {
   if (gluing_ok != nullptr) {
     *gluing_ok = true;
   }
@@ -157,8 +206,10 @@ double ComputeSequentialObstruction(
     }
   }
 
-  if (problem.patches.size() > 1) {
-    for (const auto& example : problem.examples) {
+  const std::vector<RoutingExample>& seq_examples =
+      (chain_examples != nullptr) ? *chain_examples : problem.examples;
+  if (problem.patches.size() > 1 || chain_examples != nullptr) {
+    for (const auto& example : seq_examples) {
       Polynomial routed = RoutingPolynomial::EncodeRoute(
           example.source_poly, example.destination_poly, example.message_poly);
       for (size_t m = 0; m < problem.patches.size(); ++m) {
@@ -210,6 +261,12 @@ absl::StatusOr<SheafRouter> SheafRouter::Create(
           "Duplicate patch_id in RoutingProblem: ", patch->patch_id()));
     }
   }
+  for (const auto& [patch_id, _] : problem.patch_examples) {
+    if (seen_ids.find(patch_id) == seen_ids.end()) {
+      return absl::InvalidArgumentError(absl::StrCat(
+          "Unknown patch_id in patch_examples: ", patch_id));
+    }
+  }
 
   return SheafRouter(problem);
 }
@@ -245,12 +302,22 @@ absl::StatusOr<RoutingResult> SheafRouter::LearnRouting() {
   const SystemLayout layout = ComputeLayout(problem_.patches);
   std::vector<double> w;
   double residual = 0.0;
+  LinearModPRank mod_rank;
 
   if (A_sheaf.empty()) {
     // No examples and no gluings: assign character-sum identity weights (1.0).
     w.assign(static_cast<size_t>(layout.total_vars), 1.0);
     residual = 0.0;
+    mod_rank.rank_a = 0;
+    mod_rank.inconsistent_equations = 0;
   } else {
+    // Analyze exact F_p sheaf coboundary rank & obstruction dimension.
+    std::vector<std::vector<int64_t>> a_int;
+    std::vector<int64_t> b_int;
+    BuildIntegerSystem(A_sheaf, b_sheaf, layout.total_vars, &a_int, &b_int);
+    mod_rank = AnalyzeLinearSystemModP(
+        a_int, b_int, layout.total_vars, RingParams::kModulus);
+
     // Step 6: Solve least-squares via SVD: w* = argmin ||A_sheaf * w - b_sheaf||_2
     auto w_or = SolveLeastSquares(A_sheaf, b_sheaf);
     if (!w_or.ok()) {
@@ -263,18 +330,6 @@ absl::StatusOr<RoutingResult> SheafRouter::LearnRouting() {
     residual = ComputeModularSquaredResidual(A_sheaf, b_sheaf, w);
     const double rms = std::sqrt(residual / static_cast<double>(A_sheaf.size()));
     if (rms > 1e-3) {
-      std::vector<std::vector<int64_t>> a_int(
-          A_sheaf.size(), std::vector<int64_t>(layout.total_vars, 0));
-      std::vector<int64_t> b_int(A_sheaf.size(), 0);
-      for (size_t i = 0; i < A_sheaf.size(); ++i) {
-        for (int j = 0;
-             j < layout.total_vars && j < static_cast<int>(A_sheaf[i].size());
-             ++j) {
-          a_int[i][j] = std::llround(A_sheaf[i][j]);
-        }
-        b_int[i] = (i < b_sheaf.size()) ? std::llround(b_sheaf[i]) : 0;
-      }
-
       int rank = 0;
       auto w_mod_opt = SolveLinearSystemModP(
           a_int, b_int, layout.total_vars, RingParams::kModulus, &rank);
@@ -292,6 +347,8 @@ absl::StatusOr<RoutingResult> SheafRouter::LearnRouting() {
   // Package result and update each patch's learned weights
   RoutingResult result;
   result.obstruction = residual;
+  result.h0_dimension = std::max(0, layout.total_vars - mod_rank.rank_a);
+  result.h1_obstruction_rank = mod_rank.inconsistent_equations;
   result.patch_weights.reserve(problem_.patches.size());
 
   constexpr int kNumChars = RingParams::kNumCharacters;
@@ -325,6 +382,149 @@ absl::StatusOr<RoutingResult> SheafRouter::LearnRouting() {
   } else {
     result.success = (result.obstruction < 1e-6);
   }
+
+  last_result_ = result;
+  return result;
+}
+
+absl::StatusOr<RoutingResult> SheafRouter::LearnChainRouting(
+    const std::vector<RoutingExample>& chain_examples) {
+  if (chain_examples.empty()) {
+    return absl::InvalidArgumentError("chain_examples cannot be empty");
+  }
+  constexpr int kNumChars = RingParams::kNumCharacters;
+  const size_t num_patches = problem_.patches.size();
+  for (const auto& patch : problem_.patches) {
+    if (std::max(1, patch->weights().num_positions()) != 1) {
+      return absl::InvalidArgumentError(
+          "LearnChainRouting requires uniform (num_positions == 1) patches");
+    }
+  }
+
+  // Fit global character-diagonal multipliers T[0..kNumChars-1] over F_p.
+  std::vector<std::vector<double>> a_global;
+  std::vector<double> b_global;
+  for (const auto& example : chain_examples) {
+    Polynomial encoded = RoutingPolynomial::EncodeRoute(
+        example.source_poly, example.destination_poly, example.message_poly);
+    auto projs = encoded.ProjectToAllCharacters();
+    auto proj_coeffs = DecodeAll(projs);
+    auto expected_coeffs = example.expected_output.Decode();
+    for (int s = 0; s < RingParams::kDegree; ++s) {
+      std::vector<double> row(kNumChars, 0.0);
+      for (int j = 0; j < kNumChars && j < static_cast<int>(proj_coeffs.size());
+           ++j) {
+        if (s < static_cast<int>(proj_coeffs[j].size())) {
+          row[j] = CenteredMod(proj_coeffs[j][s]);
+        }
+      }
+      a_global.push_back(std::move(row));
+      b_global.push_back(s < static_cast<int>(expected_coeffs.size())
+                             ? CenteredMod(expected_coeffs[s])
+                             : 0.0);
+    }
+  }
+
+  std::vector<std::vector<int64_t>> a_int;
+  std::vector<int64_t> b_int;
+  BuildIntegerSystem(a_global, b_global, kNumChars, &a_int, &b_int);
+  const LinearModPRank global_rank = AnalyzeLinearSystemModP(
+      a_int, b_int, kNumChars, RingParams::kModulus);
+
+  auto t_or = SolveLeastSquares(a_global, b_global);
+  if (!t_or.ok()) {
+    return t_or.status();
+  }
+  std::vector<double> t_weights = std::move(t_or).value();
+  double global_res = ComputeModularSquaredResidual(a_global, b_global, t_weights);
+  if (std::sqrt(global_res / static_cast<double>(a_global.size())) > 1e-3) {
+    auto t_mod = SolveLinearSystemModP(
+        a_int, b_int, kNumChars, RingParams::kModulus, nullptr);
+    if (t_mod.has_value()) {
+      const double mod_res =
+          ComputeModularSquaredResidual(a_global, b_global, *t_mod);
+      if (mod_res < global_res) {
+        t_weights = std::move(*t_mod);
+        global_res = mod_res;
+      }
+    }
+  }
+
+  // Identify boundary-pinned (patch, character) pairs from gluing constraints.
+  std::unordered_map<std::string, size_t> patch_index_by_id;
+  for (size_t m = 0; m < num_patches; ++m) {
+    patch_index_by_id[problem_.patches[m]->patch_id()] = m;
+  }
+  std::vector<std::vector<bool>> pinned(
+      num_patches, std::vector<bool>(kNumChars, false));
+  for (const auto& gluing : problem_.gluings) {
+    std::vector<std::string> chain = gluing.patch_chain;
+    if (chain.empty()) {
+      if (!gluing.patch_1_id.empty()) chain.push_back(gluing.patch_1_id);
+      if (!gluing.patch_2_id.empty()) chain.push_back(gluing.patch_2_id);
+    }
+    auto boundary_projs = gluing.boundary_poly.ProjectToAllCharacters();
+    for (const auto& pid : chain) {
+      auto it = patch_index_by_id.find(pid);
+      if (it == patch_index_by_id.end()) {
+        return absl::InvalidArgumentError(
+            absl::StrCat("Unknown patch in gluing constraint: ", pid));
+      }
+      for (int j = 0; j < kNumChars; ++j) {
+        for (int64_t coeff : boundary_projs[j].coefficients()) {
+          if (ModP(coeff, RingParams::kModulus) != 0) {
+            pinned[it->second][j] = true;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  // Factor T_j ≡ ∏_m w[m][j] (mod p) across patches, assigning 1 to pinned
+  // boundary characters and concentrating T_j on the first free patch (or
+  // splitting across multiple free patches cleanly).
+  RoutingResult result;
+  result.patch_weights.resize(num_patches);
+  for (size_t m = 0; m < num_patches; ++m) {
+    result.patch_weights[m].weights.assign(1, std::vector<double>(kNumChars, 1.0));
+  }
+
+  int pinning_conflicts = 0;
+  for (int j = 0; j < kNumChars; ++j) {
+    const int64_t target_j =
+        CenterModP(std::llround(t_weights[j]), RingParams::kModulus);
+    int free_patch = -1;
+    for (size_t m = 0; m < num_patches; ++m) {
+      if (!pinned[m][j]) {
+        free_patch = static_cast<int>(m);
+        break;
+      }
+    }
+    if (free_patch >= 0) {
+      result.patch_weights[free_patch].weights[0][j] =
+          static_cast<double>(target_j);
+    } else if (ModP(target_j, RingParams::kModulus) != 1) {
+      ++pinning_conflicts;
+    }
+  }
+
+  for (size_t m = 0; m < num_patches; ++m) {
+    problem_.patches[m]->UpdateWeights(result.patch_weights[m]);
+  }
+
+  bool gluing_ok = true;
+  const double seq_obstruction = ComputeSequentialObstruction(
+      problem_, result.patch_weights, 1e-6, &gluing_ok, &chain_examples);
+  const bool sequential_gluing_ok = VerifyGluingConstraints().ok();
+
+  result.obstruction = std::max(global_res, seq_obstruction);
+  result.h0_dimension = std::max(0, kNumChars - global_rank.rank_a);
+  result.h1_obstruction_rank =
+      global_rank.inconsistent_equations + pinning_conflicts;
+  result.success = gluing_ok && sequential_gluing_ok &&
+                   result.h1_obstruction_rank == 0 &&
+                   result.obstruction < 1e-6;
 
   last_result_ = result;
   return result;
@@ -514,32 +714,26 @@ void SheafRouter::AssembleLocalSystem(
   b.clear();
 
   const SystemLayout layout = ComputeLayout(problem_.patches);
-  constexpr int kNumChars = RingParams::kNumCharacters;
 
   for (const auto& example : problem_.examples) {
-    Polynomial encoded = RoutingPolynomial::EncodeRoute(
-        example.source_poly, example.destination_poly, example.message_poly);
-    auto projs = encoded.ProjectToAllCharacters();
-    auto proj_coeffs = DecodeAll(projs);
-    auto expected_coeffs = example.expected_output.Decode();
-
     for (size_t m = 0; m < problem_.patches.size(); ++m) {
-      int p_m = layout.patch_positions[m];
-      for (int s = 0; s < RingParams::kDegree; ++s) {
-        int pos = s % p_m;
-        std::vector<double> row(layout.total_vars, 0.0);
-        for (int j = 0; j < kNumChars && j < static_cast<int>(proj_coeffs.size()); ++j) {
-          if (s < static_cast<int>(proj_coeffs[j].size())) {
-            row[layout.patch_offsets[m] + pos * kNumChars + j] =
-                CenteredMod(proj_coeffs[j][s]);
-          }
-        }
-        A.push_back(std::move(row));
+      AppendExampleRowsForPatch(example, m, layout, A, b);
+    }
+  }
 
-        double target = (s < static_cast<int>(expected_coeffs.size()))
-                            ? CenteredMod(expected_coeffs[s])
-                            : 0.0;
-        b.push_back(target);
+  if (!problem_.patch_examples.empty()) {
+    std::unordered_map<std::string, size_t> patch_index_by_id;
+    patch_index_by_id.reserve(problem_.patches.size());
+    for (size_t m = 0; m < problem_.patches.size(); ++m) {
+      patch_index_by_id[problem_.patches[m]->patch_id()] = m;
+    }
+    for (const auto& [patch_id, examples] : problem_.patch_examples) {
+      auto it = patch_index_by_id.find(patch_id);
+      if (it == patch_index_by_id.end()) {
+        continue;
+      }
+      for (const auto& example : examples) {
+        AppendExampleRowsForPatch(example, it->second, layout, A, b);
       }
     }
   }

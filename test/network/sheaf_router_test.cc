@@ -466,13 +466,7 @@ TEST(SheafRouterTest, RouteFHENonIdentityCharacterWeightedDepth0) {
 
   auto dec_or = enc_routed_or->Decrypt(keys_or->private_key, *ctx_or);
   ASSERT_TRUE(dec_or.ok());
-  const auto dec_c = dec_or->Decode();
-  const auto pt_c = pt_routed_or->Decode();
-  const int non_wrap_limit = RingParams::kDegree - k;
-  for (int s = 0; s < non_wrap_limit; ++s) {
-    EXPECT_EQ(dec_c[s], pt_c[s])
-        << "Character-weighted Depth-0 RouteFHE mismatch at slot " << s;
-  }
+  EXPECT_EQ(*dec_or, *pt_routed_or);
 }
 
 TEST(SheafRouterTest, RouteFHEDepth1PositionDependentLearning) {
@@ -562,13 +556,7 @@ TEST(SheafRouterTest, RouteFHEDepth1PositionDependentLearning) {
 
   auto dec_or = enc_routed_or->Decrypt(keys1_or->private_key, *ctx1_or);
   ASSERT_TRUE(dec_or.ok());
-  const auto dec_c = dec_or->Decode();
-  const auto pt_c = pt_routed_or->Decode();
-  const int non_wrap_limit = RingParams::kDegree - k;
-  for (int s = 0; s < non_wrap_limit; ++s) {
-    EXPECT_EQ(dec_c[s], pt_c[s])
-        << "Position-dependent Depth-1 RouteFHE mismatch at slot " << s;
-  }
+  EXPECT_EQ(*dec_or, *pt_routed_or);
 }
 
 TEST(SheafRouterTest, LearnRoutingArbitraryRotatingIdentitiesWithModPWraparound) {
@@ -710,6 +698,108 @@ TEST(SheafRouterTest, RouteFHERejectsDepth1WithMultipleNonUniformPatches) {
   auto res = router_or->RouteFHE(*enc_msg, *enc_src, *enc_dst, *ctx1_or);
   EXPECT_FALSE(res.ok());
   EXPECT_EQ(res.status().code(), absl::StatusCode::kInvalidArgument);
+}
+
+TEST(SheafRouterTest, LearnRoutingPerPatchSectionsAndCohomologyRanks) {
+  constexpr int k = RingParams::kNumCharacters;
+  auto p0 = std::make_shared<Patch>(Patch::Create(
+      "section-a", RoutingPolynomial::CreateIdentityWeights(1, k)));
+  auto p1 = std::make_shared<Patch>(Patch::Create(
+      "section-b", RoutingPolynomial::CreateIdentityWeights(1, k)));
+
+  const Polynomial boundary = MakeCharacterPoly({1, 0, 0, 0, 0, 0, 0, 0});
+  RoutingProblem problem;
+  problem.patches = {p0, p1};
+  problem.gluings = {
+      GluingConstraintBuilder::CreateContinuity("section-a", "section-b",
+                                                boundary),
+  };
+  // Per-patch local section examples compatible with boundary gluing.
+  const Polynomial src = MakeArbitraryPoly(11);
+  const Polynomial dst = MakeArbitraryPoly(12);
+  const Polynomial msg = MakeArbitraryPoly(13);
+  const Polynomial encoded = RoutingPolynomial::EncodeRoute(src, dst, msg);
+  problem.patch_examples["section-a"] = {{src, dst, msg, encoded}};
+  problem.patch_examples["section-b"] = {{src, dst, msg, encoded}};
+
+  auto router_or = SheafRouter::Create(problem);
+  ASSERT_TRUE(router_or.ok()) << router_or.status();
+  auto learn_or = router_or->LearnRouting();
+  ASSERT_TRUE(learn_or.ok()) << learn_or.status();
+  EXPECT_TRUE(learn_or->success);
+  EXPECT_EQ(learn_or->h1_obstruction_rank, 0);
+  EXPECT_GE(learn_or->h0_dimension, 0);
+  EXPECT_LT(learn_or->obstruction, 1e-6);
+}
+
+TEST(SheafRouterTest, LearnChainRoutingMultiHopFactorizationAndFHE) {
+  constexpr int k = RingParams::kNumCharacters;
+  auto p0 = std::make_shared<Patch>(Patch::Create(
+      "hop-0", RoutingPolynomial::CreateIdentityWeights(1, k)));
+  auto p1 = std::make_shared<Patch>(Patch::Create(
+      "hop-1", RoutingPolynomial::CreateIdentityWeights(1, k)));
+
+  // Boundary pins character 0 on hop-0 and hop-1 to preserve continuity,
+  // while character 2 is unpinned and scaled by 5 across the chain.
+  const Polynomial boundary = MakeCharacterPoly({1, 0, 0, 0, 0, 0, 0, 0});
+  RoutingProblem problem;
+  problem.patches = {p0, p1};
+  problem.gluings = {
+      GluingConstraintBuilder::CreateContinuity("hop-0", "hop-1", boundary),
+  };
+
+  RoutingWeights target_op;
+  target_op.weights.assign(1, std::vector<double>(k, 1.0));
+  target_op.weights[0][2] = 5.0;  // Non-identity, non-idempotent target!
+
+  // Only train via chain_examples spanning full character basis.
+  std::vector<RoutingExample> chain_examples;
+  for (int t = 0; t < k; ++t) {
+    std::vector<int64_t> c_zero(k, 0);
+    std::vector<int64_t> c_msg(k, 0);
+    c_msg[t] = 1;
+    Polynomial src = MakeCharacterPoly(c_zero);
+    Polynomial dst = MakeCharacterPoly(c_zero);
+    Polynomial msg = MakeCharacterPoly(c_msg);
+    Polynomial routed = RoutingPolynomial::EncodeRoute(src, dst, msg);
+    Polynomial expected =
+        RoutingPolynomial::ApplyRoutingWeights(routed, target_op);
+    chain_examples.push_back({src, dst, msg, expected});
+  }
+
+  auto router_or = SheafRouter::Create(problem);
+  ASSERT_TRUE(router_or.ok()) << router_or.status();
+  auto chain_res_or = router_or->LearnChainRouting(chain_examples);
+  ASSERT_TRUE(chain_res_or.ok()) << chain_res_or.status();
+  EXPECT_TRUE(chain_res_or->success);
+  EXPECT_EQ(chain_res_or->h1_obstruction_rank, 0);
+  EXPECT_LT(chain_res_or->obstruction, 1e-6);
+
+  // Verify plaintext and Depth-0 FHE chain routing match on ALL kDegree slots!
+  const Polynomial test_msg = MakeArbitraryPoly(91);
+  const Polynomial test_src = MakeArbitraryPoly(92);
+  const Polynomial test_dst = MakeArbitraryPoly(93);
+  auto pt_routed = router_or->Route(test_msg, test_src, test_dst);
+  ASSERT_TRUE(pt_routed.ok()) << pt_routed.status();
+
+  auto ctx_or = FHEContext::Create();
+  ASSERT_TRUE(ctx_or.ok());
+  auto keys_or = ctx_or->GenerateKeyPair();
+  ASSERT_TRUE(keys_or.ok());
+  auto enc_msg =
+      EncryptedPolynomial::Encrypt(test_msg, keys_or->public_key, *ctx_or);
+  auto enc_src =
+      EncryptedPolynomial::Encrypt(test_src, keys_or->public_key, *ctx_or);
+  auto enc_dst =
+      EncryptedPolynomial::Encrypt(test_dst, keys_or->public_key, *ctx_or);
+  ASSERT_TRUE(enc_msg.ok() && enc_src.ok() && enc_dst.ok());
+
+  auto enc_routed =
+      router_or->RouteFHE(*enc_msg, *enc_src, *enc_dst, *ctx_or);
+  ASSERT_TRUE(enc_routed.ok()) << enc_routed.status();
+  auto dec_routed = enc_routed->Decrypt(keys_or->private_key, *ctx_or);
+  ASSERT_TRUE(dec_routed.ok());
+  EXPECT_EQ(*dec_routed, *pt_routed);
 }
 
 }  // namespace

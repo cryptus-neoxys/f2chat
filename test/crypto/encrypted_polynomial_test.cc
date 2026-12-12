@@ -168,7 +168,6 @@ TEST_F(EncryptedPolynomialTest, CharacterProjection) {
           .code(),
       absl::StatusCode::kInvalidArgument);
 
-  const int non_wrap_limit = RingParams::kDegree - RingParams::kNumCharacters;
   const auto poly_coeffs = poly.Decode();
   std::vector<int64_t> sum_slots(RingParams::kDegree, 0);
 
@@ -185,12 +184,9 @@ TEST_F(EncryptedPolynomialTest, CharacterProjection) {
     ASSERT_TRUE(pt_proj_or.ok());
     const auto pt_coeffs = pt_proj_or->Decode();
 
-    for (int s = 0; s < non_wrap_limit; ++s) {
+    for (int s = 0; s < RingParams::kDegree; ++s) {
       EXPECT_EQ(dec_coeffs[s], pt_coeffs[s])
           << "Mismatch at character " << j << ", slot " << s;
-    }
-
-    for (int s = 0; s < RingParams::kDegree; ++s) {
       sum_slots[s] = (sum_slots[s] + dec_coeffs[s]) % RingParams::kModulus;
     }
   }
@@ -259,34 +255,24 @@ TEST_F(EncryptedPolynomialTest, EncryptedPolynomialRotate) {
   auto enc_p = EncryptedPolynomial::Encrypt(p, keys_.public_key, *fhe_ctx_);
   ASSERT_TRUE(enc_p.ok());
 
-  // Positive left rotations match Polynomial::Rotate on non-wrapping slots.
-  for (int shift : {1, 2, 5}) {
+  // Positive left rotations match Polynomial::Rotate across ALL kDegree slots.
+  for (int shift : {1, 2, 5, RingParams::kDegree - 1}) {
     auto enc_rot = enc_p->Rotate(shift, *fhe_ctx_);
     ASSERT_TRUE(enc_rot.ok()) << "Rotate(" << shift << ") failed";
     auto dec_rot = enc_rot->Decrypt(keys_.private_key, *fhe_ctx_);
     ASSERT_TRUE(dec_rot.ok());
-
-    const auto dec_coeffs = dec_rot->Decode();
-    const auto pt_coeffs = p.Rotate(shift).Decode();
-    for (int s = 0; s < RingParams::kDegree - shift; ++s) {
-      EXPECT_EQ(dec_coeffs[s], pt_coeffs[s])
-          << "Rotate(" << shift << ") mismatch at slot " << s;
-    }
+    EXPECT_EQ(*dec_rot, p.Rotate(shift))
+        << "Rotate(" << shift << ") full-slot wraparound mismatch";
   }
 
-  // Negative (right) rotations match Polynomial::Rotate on non-wrapping slots.
-  for (int shift : {-1, -3}) {
+  // Negative (right) rotations match Polynomial::Rotate across ALL kDegree slots.
+  for (int shift : {-1, -3, -(RingParams::kDegree - 1)}) {
     auto enc_rot = enc_p->Rotate(shift, *fhe_ctx_);
     ASSERT_TRUE(enc_rot.ok()) << "Rotate(" << shift << ") failed";
     auto dec_rot = enc_rot->Decrypt(keys_.private_key, *fhe_ctx_);
     ASSERT_TRUE(dec_rot.ok());
-
-    const auto dec_coeffs = dec_rot->Decode();
-    const auto pt_coeffs = p.Rotate(shift).Decode();
-    for (int s = -shift; s < RingParams::kDegree; ++s) {
-      EXPECT_EQ(dec_coeffs[s], pt_coeffs[s])
-          << "Rotate(" << shift << ") mismatch at slot " << s;
-    }
+    EXPECT_EQ(*dec_rot, p.Rotate(shift))
+        << "Rotate(" << shift << ") full-slot wraparound mismatch";
   }
 }
 
@@ -303,19 +289,14 @@ TEST_F(EncryptedPolynomialTest, EncryptedPolynomialProjectToAllCharacters) {
   auto pt_projs = p.ProjectToAllCharacters();
   ASSERT_EQ(pt_projs.size(), static_cast<size_t>(RingParams::kNumCharacters));
 
-  const int non_wrap_limit = RingParams::kDegree - RingParams::kNumCharacters;
   std::vector<int64_t> sum_slots(RingParams::kDegree, 0);
 
   for (int j = 0; j < RingParams::kNumCharacters; ++j) {
     auto dec = enc_projs[j].Decrypt(keys_.private_key, *fhe_ctx_);
     ASSERT_TRUE(dec.ok());
+    EXPECT_EQ(*dec, pt_projs[j])
+        << "ProjectToAllCharacters mismatch at j=" << j;
     const auto dec_coeffs = dec->Decode();
-    const auto pt_coeffs = pt_projs[j].Decode();
-
-    for (int s = 0; s < non_wrap_limit; ++s) {
-      EXPECT_EQ(dec_coeffs[s], pt_coeffs[s])
-          << "ProjectToAllCharacters mismatch at j=" << j << ", s=" << s;
-    }
     for (int s = 0; s < RingParams::kDegree; ++s) {
       sum_slots[s] = (sum_slots[s] + dec_coeffs[s]) % RingParams::kModulus;
     }

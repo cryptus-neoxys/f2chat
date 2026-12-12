@@ -144,17 +144,9 @@ TEST(EncryptedMailboxTest, ComputeMailboxIDFHEMatchesPlaintextProjectionZero) {
   auto dec_tag_or = fhe_tag_or->Decrypt(keys.private_key, ctx);
   ASSERT_TRUE(dec_tag_or.ok()) << dec_tag_or.status();
 
-  // OpenFHE BGV EvalRotate shifts across the full ring dimension rather than
-  // wrapping modulo kDegree, so slots [0, kDegree - kNumCharacters) match
-  // Polynomial::ProjectToCharacter(0) identically without wrap-around.
-  const auto& dec_coeffs = dec_tag_or->coefficients();
-  const auto& pt_coeffs = expected_proj_or->coefficients();
-  ASSERT_EQ(dec_coeffs.size(), pt_coeffs.size());
-  const int non_wrap_limit = RingParams::kDegree - RingParams::kNumCharacters;
-  for (int s = 0; s < non_wrap_limit; ++s) {
-    EXPECT_EQ(dec_coeffs[s], pt_coeffs[s])
-        << "ComputeMailboxID_FHE mismatch at slot " << s;
-  }
+  // Cyclic ring replication ensures all kDegree slots match plaintext
+  // Polynomial::ProjectToCharacter(0) identically.
+  EXPECT_EQ(*dec_tag_or, *expected_proj_or);
 
   // Also verify ComputeMailboxID_FHE matches enc_dest.ProjectToCharacter(0)
   // across all slots.

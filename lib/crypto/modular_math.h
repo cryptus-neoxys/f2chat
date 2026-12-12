@@ -103,25 +103,41 @@ inline int64_t FindRootOfUnity(int n, int64_t modulus) {
   return ModPowP(kGenerator, (modulus - 1) / n, modulus);
 }
 
-// Solves A * w ≡ b (mod modulus) over Z_p via Gauss-Jordan elimination.
-// Returns centered weights in [-(p-1)/2, p/2] if consistent, else std::nullopt.
-inline std::optional<std::vector<double>> SolveLinearSystemModP(
+// Rank & consistency summary for A * w ≡ b (mod modulus).
+struct LinearModPRank {
+  int rank_a = 0;
+  int rank_augmented = 0;
+  int inconsistent_equations = 0;
+  bool consistent = true;
+};
+
+namespace internal {
+
+inline std::optional<std::vector<double>> RunModPGaussJordan(
     const std::vector<std::vector<int64_t>>& a_rows,
     const std::vector<int64_t>& b_rows,
     int num_cols,
     int64_t modulus,
-    int* out_rank = nullptr) {
+    LinearModPRank* out_summary) {
+  LinearModPRank summary;
   if (modulus <= 1 || num_cols < 0 || a_rows.size() != b_rows.size()) {
+    summary.consistent = false;
+    if (out_summary != nullptr) *out_summary = summary;
     return std::nullopt;
   }
+
   const int num_rows = static_cast<int>(a_rows.size());
   if (num_cols == 0) {
     for (int r = 0; r < num_rows; ++r) {
       if (ModP(b_rows[r], modulus) != 0) {
-        return std::nullopt;
+        ++summary.inconsistent_equations;
       }
     }
-    if (out_rank != nullptr) *out_rank = 0;
+    summary.rank_a = 0;
+    summary.rank_augmented = (summary.inconsistent_equations > 0) ? 1 : 0;
+    summary.consistent = (summary.inconsistent_equations == 0);
+    if (out_summary != nullptr) *out_summary = summary;
+    if (!summary.consistent) return std::nullopt;
     return std::vector<double>{};
   }
 
@@ -130,6 +146,8 @@ inline std::optional<std::vector<double>> SolveLinearSystemModP(
 
   for (int r = 0; r < num_rows; ++r) {
     if (a_rows[r].size() < static_cast<size_t>(num_cols)) {
+      summary.consistent = false;
+      if (out_summary != nullptr) *out_summary = summary;
       return std::nullopt;
     }
     for (int c = 0; c < num_cols; ++c) {
@@ -176,8 +194,16 @@ inline std::optional<std::vector<double>> SolveLinearSystemModP(
 
   for (int r = pivot_row; r < num_rows; ++r) {
     if (mat[r][num_cols] != 0) {
-      return std::nullopt;
+      ++summary.inconsistent_equations;
     }
+  }
+  summary.rank_a = pivot_row;
+  summary.rank_augmented =
+      pivot_row + ((summary.inconsistent_equations > 0) ? 1 : 0);
+  summary.consistent = (summary.inconsistent_equations == 0);
+  if (out_summary != nullptr) *out_summary = summary;
+  if (!summary.consistent) {
+    return std::nullopt;
   }
 
   std::vector<double> w(num_cols, 0.0);
@@ -187,11 +213,36 @@ inline std::optional<std::vector<double>> SolveLinearSystemModP(
           CenterModP(mat[pivot_row_for_col[col]][num_cols], modulus));
     }
   }
-
-  if (out_rank != nullptr) {
-    *out_rank = pivot_row;
-  }
   return w;
+}
+
+}  // namespace internal
+
+// Analyzes exact F_p rank and consistency of A * w ≡ b (mod modulus).
+inline LinearModPRank AnalyzeLinearSystemModP(
+    const std::vector<std::vector<int64_t>>& a_rows,
+    const std::vector<int64_t>& b_rows,
+    int num_cols,
+    int64_t modulus) {
+  LinearModPRank summary;
+  internal::RunModPGaussJordan(a_rows, b_rows, num_cols, modulus, &summary);
+  return summary;
+}
+
+// Solves A * w ≡ b (mod modulus) over Z_p via Gauss-Jordan elimination.
+// Returns centered weights in [-(p-1)/2, p/2] if consistent, else std::nullopt.
+inline std::optional<std::vector<double>> SolveLinearSystemModP(
+    const std::vector<std::vector<int64_t>>& a_rows,
+    const std::vector<int64_t>& b_rows,
+    int num_cols,
+    int64_t modulus,
+    int* out_rank = nullptr) {
+  LinearModPRank summary;
+  auto sol = internal::RunModPGaussJordan(a_rows, b_rows, num_cols, modulus, &summary);
+  if (out_rank != nullptr && sol.has_value()) {
+    *out_rank = summary.rank_a;
+  }
+  return sol;
 }
 
 }  // namespace f2chat

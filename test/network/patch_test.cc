@@ -122,13 +122,7 @@ TEST_F(PatchTest, ApplyLocalRoutingFHEUniformDepth0) {
   auto dec_routed = enc_routed->Decrypt(keys_d0_.private_key, *ctx_d0_);
   ASSERT_TRUE(dec_routed.ok());
 
-  const auto dec_coeffs = dec_routed->Decode();
-  const auto pt_coeffs = pt_routed.Decode();
-  const int non_wrap_limit = RingParams::kDegree - RingParams::kNumCharacters;
-  for (int s = 0; s < non_wrap_limit; ++s) {
-    EXPECT_EQ(dec_coeffs[s], pt_coeffs[s])
-        << "ApplyLocalRoutingFHE uniform mismatch at slot " << s;
-  }
+  EXPECT_EQ(*dec_routed, pt_routed);
 }
 
 TEST_F(PatchTest, ApplyLocalRoutingFHEPositionDependentDepth1) {
@@ -169,13 +163,7 @@ TEST_F(PatchTest, ApplyLocalRoutingFHEPositionDependentDepth1) {
   auto dec_routed = enc_routed->Decrypt(keys1.private_key, ctx1);
   ASSERT_TRUE(dec_routed.ok());
 
-  const auto dec_coeffs = dec_routed->Decode();
-  const auto pt_coeffs = pt_routed.Decode();
-  const int non_wrap_limit = RingParams::kDegree - RingParams::kNumCharacters;
-  for (int s = 0; s < non_wrap_limit; ++s) {
-    EXPECT_EQ(dec_coeffs[s], pt_coeffs[s])
-        << "ApplyLocalRoutingFHE Depth-1 mismatch at slot " << s;
-  }
+  EXPECT_EQ(*dec_routed, pt_routed);
 }
 
 TEST_F(PatchTest, ProjectToCharactersFHEMatchesPlaintext) {
@@ -196,19 +184,14 @@ TEST_F(PatchTest, ProjectToCharactersFHEMatchesPlaintext) {
   const auto pt_projs = patch.ProjectToCharacters(input);
   ASSERT_EQ(pt_projs.size(), static_cast<size_t>(RingParams::kNumCharacters));
 
-  const int non_wrap_limit = RingParams::kDegree - RingParams::kNumCharacters;
   std::vector<int64_t> sum_slots(RingParams::kDegree, 0);
 
   for (int j = 0; j < RingParams::kNumCharacters; ++j) {
     auto dec = enc_projs[j].Decrypt(keys_d0_.private_key, *ctx_d0_);
     ASSERT_TRUE(dec.ok());
+    EXPECT_EQ(*dec, pt_projs[j])
+        << "ProjectToCharactersFHE mismatch at j=" << j;
     const auto dec_c = dec->Decode();
-    const auto pt_c = pt_projs[j].Decode();
-
-    for (int s = 0; s < non_wrap_limit; ++s) {
-      EXPECT_EQ(dec_c[s], pt_c[s])
-          << "ProjectToCharactersFHE mismatch at j=" << j << ", s=" << s;
-    }
     for (int s = 0; s < RingParams::kDegree; ++s) {
       sum_slots[s] = (sum_slots[s] + dec_c[s]) % RingParams::kModulus;
     }

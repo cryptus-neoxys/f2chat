@@ -191,15 +191,11 @@ TEST(AliceToBobFHETest, EndToEndBlindRoutingAndPIRRecovery) {
   ASSERT_TRUE(enc_routed_or.ok()) << enc_routed_or.status();
 
   // Sanity check on client side: homomorphic mailbox tag matches DFT proj_0
-  // on all non-wrapping slots [0, kDegree - kNumCharacters).
+  // across all kDegree slots.
   auto dec_tag = mailbox_tag_fhe->Decrypt(routing_keys.private_key, routing_ctx);
   auto expected_tag = p_bob.ProjectToCharacter(0);
   ASSERT_TRUE(dec_tag.ok() && expected_tag.ok());
-  const int non_wrap_limit = RingParams::kDegree - RingParams::kNumCharacters;
-  for (int s = 0; s < non_wrap_limit; ++s) {
-    EXPECT_EQ(dec_tag->coefficients()[s], expected_tag->coefficients()[s])
-        << "ComputeMailboxID_FHE mismatch at slot " << s;
-  }
+  EXPECT_EQ(*dec_tag, *expected_tag);
 
   // 5. Server stores cover traffic across buckets and stores routed
   // ciphertext at Bob's anonymity bucket.
