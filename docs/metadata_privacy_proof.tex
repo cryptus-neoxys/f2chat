@@ -149,11 +149,14 @@ where:
     \item $r_i, r'_i, r''_i$ are fresh encryption randomness (BGV encryption is randomized)
 \end{itemize}
 All three routing ciphertexts $(ct_{\text{sender},i}, ct_{\text{receiver},i}, ct_{\text{msg},i})$ are
-encrypted under the recipient's routing public key $pk_{\text{receiver}_i}$ so homomorphic routing and
-message extraction operate under a single key.
-During mailbox retrieval, a client queries \texttt{PIRServer} with an encrypted one-hot
-selector vector $\mathbf{q} = (\Enc(\mathbf{1}_{b=b^*}), \ldots) \in \mathsf{CT}^K$ under
-a Depth-1 BGV public key $pk_{\text{pir}}$.
+encrypted under either the recipient's routing public key $pk_{\text{receiver}_i}$ or, in the
+ephemeral Mode~1 deployment (\texttt{ChatClient} / \texttt{RelayServer}), a fresh single-session
+Depth-0 keypair $pk_{\text{eph},i}$ whose evaluation rotation keys are unlinkable across messages,
+paired with an epoch-key AEAD capsule sealing $sk_{\text{eph},i}$.
+During mailbox retrieval, a client queries \texttt{PIRServer} with either an encrypted one-hot
+selector vector $\mathbf{q} \in \mathsf{CT}^K$ (Depth-1) or a 2D hypercube row/column query
+pair $(\mathbf{q}_{\text{row}}, \mathbf{q}_{\text{col}}) \in \mathsf{CT}^{2\lceil\sqrt{K}\rceil}$
+(Depth-2) under a BGV public key $pk_{\text{pir}}$.
 
 \subsection{Threat Model}
 
@@ -559,13 +562,17 @@ and birthday collisions in $\Ring$, and bounds intra-bucket user identification 
     ($(3q + 6 + q_{\text{pir}}K)\Adv^{\text{ind-cpa}}_{\text{BGV}}$) hybrid security reduction
     \item Clean separation of Game 4 binary distinguishing advantage ($0$ when buckets are PIR-masked)
     from $1/k$ intra-bucket user identification (requiring $k > 10^6$ or PIR + oblivious batching over $K$ buckets for $< 10^{-6}$, without unproved $1/\sqrt{q}$ timing claims)
-    \item Honest specification of constant-rate cover traffic assumptions for timing privacy
+    \item Honest specification of constant-rate cover traffic assumptions for timing privacy, plus
+    implementation of Depth-2 2D Hypercube PIR ($O(\sqrt{K})$ query size, 2 bytes/slot packing),
+    ephemeral per-session \texttt{EvalRotateKey} isolation, \texttt{EpochDeliveryBatcher} uniform
+    cover padding and CSPRNG shuffling, and strict \texttt{ChatClient}/\texttt{RelayServer} trust
+    isolation backed by PBKDF2-HMAC-SHA256 + AEAD local keystores
 \end{itemize}
 
-\textbf{Future Work}:
+\textbf{Remaining Future Work}:
 \begin{itemize}
-    \item Sublinear-communication PIR (e.g., compressed query packing / multi-server PIR) to reduce $O(K)$ query size
-    \item Oblivious insertion / batching on the delivery path to eliminate $1/k$ intra-bucket leakage entirely
+    \item Sublinear polylogarithmic single-server PIR ($O(\log K)$ communication) to improve further on $O(\sqrt{K})$ Depth-2 Hypercube PIR
+    \item Fully oblivious pre-flush delivery channels to eliminate pre-batch submission timing correlation
     \item Zero-knowledge proofs for client-submitted ciphertext well-formedness and routing validity
     \item Differential privacy for cover traffic scheduling under bandwidth constraints
 \end{itemize}
@@ -575,7 +582,8 @@ and birthday collisions in $\Ring$, and bounds intra-bucket user identification 
 \section{Implemented System APIs and Verification}
 %==============================================================================
 
-The scheme analyzed above is implemented across \texttt{lib/crypto/} and \texttt{lib/network/}.
+The scheme analyzed above is implemented across \texttt{lib/crypto/}, \texttt{lib/network/},
+\texttt{lib/client/}, and \texttt{lib/server/}.
 All signatures below match the codebase headers.
 
 \subsection{Rotating Polynomial Identities (\texorpdfstring{\texttt{lib/crypto/polynomial\_identity.h}}{lib/crypto/polynomial\_identity.h})}
@@ -669,6 +677,11 @@ class PIRClient {
                                                 int64_t num_buckets,
                                                 const PublicKey& pir_pk,
                                                 const FHEContext& pir_ctx);
+  static absl::StatusOr<PIRHypercubeQuery> GenerateHypercubeQuery(
+      int64_t target_bucket,
+      int64_t num_buckets,
+      const PublicKey& pir_pk,
+      const FHEContext& pir_ctx);
   static absl::StatusOr<std::vector<MailboxEntry>> ExtractResponse(
       const PIRResponse& response,
       const PrivateKey& pir_sk,
@@ -686,7 +699,36 @@ class PIRServer {
       const PIRQuery& query,
       const EncryptedMailboxStorage& storage,
       const FHEContext& pir_ctx);
+  static absl::StatusOr<PIRResponse> ProcessHypercubeQuery(
+      const PIRHypercubeQuery& query,
+      const EncryptedMailboxStorage& storage,
+      const FHEContext& pir_ctx);
 };
+\end{verbatim}
+
+\subsection{Hardening Extensions: AEAD Keystore, Epoch Mix-Batching \& Trust Isolation}
+
+\begin{verbatim}
+// lib/crypto/aead_envelope.h & lib/crypto/polynomial_identity.h
+// - Zero plaintext password retention; atomic 0600 .f2ks keystore via
+//   Pbkdf2HmacSha256 + Encrypt-then-MAC (SHA-256 CTR + HMAC-SHA256).
+// - Epoch key derivation: AeadEnvelope::DeriveEpochKey(shared_seed, epoch).
+
+// lib/network/epoch_batcher.h
+class EpochDeliveryBatcher {
+ public:
+  static absl::StatusOr<EpochDeliveryBatcher> Create(
+      int64_t num_buckets, size_t min_entries_per_bucket = 1);
+  absl::StatusOr<EpochFlushStats> FlushEpochFHE(
+      int64_t epoch, EncryptedMailboxStorage& storage,
+      const PublicKey& cover_public_key, const FHEContext& routing_ctx);
+  absl::StatusOr<EpochFlushStats> FlushEpochCompact(
+      int64_t epoch, EncryptedMailboxStorage& storage,
+      size_t dummy_plaintext_size = 128);
+};
+
+// lib/server/relay_server.h (zero PolynomialIdentity / PrivateKey deps)
+// lib/client/chat_client.h (ephemeral Depth-0 keygen, AEAD capsules, PIR)
 \end{verbatim}
 
 \subsection{Verification Tests (\texorpdfstring{\texttt{test/crypto/rotating\_identity\_test.cc}}{test/crypto/rotating\_identity\_test.cc})}

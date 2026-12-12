@@ -121,6 +121,19 @@ absl::StatusOr<FHEContext> FHEContext::CreateWithDepth(
     parameters.SetSecurityLevel(lbcrypto::HEStd_128_classic);
 
     CryptoContext cc = lbcrypto::GenCryptoContext(parameters);
+    const uint32_t min_ring_dim =
+        static_cast<uint32_t>(RingParams::kDegree) * 2U;
+    if (cc && cc->GetRingDimension() < min_ring_dim) {
+      // BGV PackedEncoding rotates each half-ring of size ring_dim / 2; bump
+      // ring_dim upward so (ring_dim / 2) >= kDegree and EvalRotate wraps mod
+      // kDegree across every slot.
+      uint32_t target_ring_dim = cc->GetRingDimension();
+      while (target_ring_dim < min_ring_dim) {
+        target_ring_dim *= 2U;
+      }
+      parameters.SetRingDim(target_ring_dim);
+      cc = lbcrypto::GenCryptoContext(parameters);
+    }
 
     cc->Enable(lbcrypto::PKE);
     cc->Enable(lbcrypto::KEYSWITCH);

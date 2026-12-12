@@ -627,7 +627,8 @@ TEST(SheafRouterTest, RouteFHERejectsDepth1WithMultipleNonUniformPatches) {
 
   // Idempotent non-uniform operator (T^2 = T):
   // - Keeps character 0 unchanged across both positions (w[0][0] = w[1][0] = 1)
-  // - Maps character 4 ([1, -1, 1, -1, ...]) -> character 0 (w[0][4] = 1, w[1][4] = -1)
+  // - Maps the alternating character k/2 ([1, -1, 1, -1, ...]) -> character 0
+  //   (w[0][k/2] = 1, w[1][k/2] = -1)
   // - Zeroes all other characters.
   // Because T(x) lies in span(chi_0) and T(chi_0) = chi_0, sequential
   // application across 2 patches satisfies T(T(x)) == T(x) with zero obstruction
@@ -636,8 +637,8 @@ TEST(SheafRouterTest, RouteFHERejectsDepth1WithMultipleNonUniformPatches) {
   target_weights.weights.assign(kNumPositions, std::vector<double>(k, 0.0));
   target_weights.weights[0][0] = 1.0;
   target_weights.weights[1][0] = 1.0;
-  target_weights.weights[0][4] = 1.0;
-  target_weights.weights[1][4] = -1.0;
+  target_weights.weights[0][k / 2] = 1.0;
+  target_weights.weights[1][k / 2] = -1.0;
 
   std::vector<RoutingExample> examples;
   examples.reserve(k);
