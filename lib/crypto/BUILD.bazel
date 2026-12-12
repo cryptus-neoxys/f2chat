@@ -47,6 +47,7 @@ cc_library(
     hdrs = ["polynomial_identity.h"],
     srcs = ["polynomial_identity.cc"],
     deps = [
+        ":aead_envelope",
         ":polynomial",
         ":sha256",
         "@com_google_absl//absl/status",

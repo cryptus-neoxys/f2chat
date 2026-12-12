@@ -28,6 +28,24 @@ cc_test(
 )
 
 cc_test(
+    name = "client_server_e2e_test",
+    srcs = ["client_server_e2e_test.cc"],
+    copts = ["-fexceptions"],
+    deps = [
+        "//lib/client:chat_client",
+        "//lib/crypto:aead_envelope",
+        "//lib/crypto:fhe_context",
+        "//lib/crypto:polynomial_identity",
+        "//lib/network:pir_client",
+        "//lib/network:protocol_types",
+        "//lib/server:relay_server",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/strings",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "alice_to_bob_fhe_test",
     srcs = ["alice_to_bob_fhe_test.cc"],
     copts = ["-fexceptions"],  # OpenFHE requires exceptions

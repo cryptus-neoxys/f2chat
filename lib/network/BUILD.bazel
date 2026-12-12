@@ -116,6 +116,12 @@ cc_library(
 )
 
 cc_library(
+    name = "protocol_types",
+    hdrs = ["protocol_types.h"],
+    visibility = ["//visibility:public"],
+)
+
+cc_library(
     name = "epoch_batcher",
     hdrs = ["epoch_batcher.h"],
     srcs = ["epoch_batcher.cc"],

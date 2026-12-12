@@ -1,0 +1,26 @@
+# Client-side endpoint components.
+# Strict trust isolation: NEVER depends on server-side routing or PIRServer.
+
+cc_library(
+    name = "chat_client",
+    hdrs = ["chat_client.h"],
+    srcs = ["chat_client.cc"],
+    copts = ["-fexceptions"],  # OpenFHE requires exceptions
+    deps = [
+        "//lib/crypto:aead_envelope",
+        "//lib/crypto:encrypted_polynomial",
+        "//lib/crypto:fhe_context",
+        "//lib/crypto:polynomial",
+        "//lib/crypto:polynomial_identity",
+        "//lib/crypto:routing_polynomial",
+        "//lib/crypto:sha256",
+        "//lib/network:anonymity_set",
+        "//lib/network:encrypted_mailbox",
+        "//lib/network:pir_client",
+        "//lib/network:protocol_types",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+    ],
+    visibility = ["//visibility:public"],
+)

@@ -1,0 +1,27 @@
+# Server-side untrusted relay components.
+# Strict trust isolation: NEVER depends on client identities or PrivateKey.
+
+cc_library(
+    name = "relay_server",
+    hdrs = ["relay_server.h"],
+    srcs = ["relay_server.cc"],
+    copts = ["-fexceptions"],  # OpenFHE requires exceptions
+    deps = [
+        "//lib/crypto:aead_envelope",
+        "//lib/crypto:encrypted_polynomial",
+        "//lib/crypto:fhe_context",
+        "//lib/crypto:polynomial",
+        "//lib/crypto:routing_polynomial",
+        "//lib/network:encrypted_mailbox",
+        "//lib/network:epoch_batcher",
+        "//lib/network:gluing",
+        "//lib/network:patch",
+        "//lib/network:pir_server",
+        "//lib/network:protocol_types",
+        "//lib/network:sheaf_router",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+    ],
+    visibility = ["//visibility:public"],
+)

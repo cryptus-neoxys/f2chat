@@ -31,7 +31,7 @@ namespace f2chat {
 //
 // Thread Safety: NOT thread-safe. Use external locking.
 //
-// Storage: Device-local only (SQLite, encrypted). Not yet implemented.
+// Storage: Device-local encrypted keystore via PBKDF2-HMAC-SHA256 + AEAD.
 class PolynomialIdentity {
  public:
   // Creates identity manager for a user.
@@ -48,9 +48,42 @@ class PolynomialIdentity {
   //   Error if real_identity is empty
   //
   // Performance: ~10ms (generates random polynomial)
+  static constexpr uint32_t kDefaultKeystoreIterations = 600000;
+
   static absl::StatusOr<PolynomialIdentity> Create(
       const std::string& real_identity,
       const std::string& password);
+
+  ~PolynomialIdentity();
+  PolynomialIdentity(const PolynomialIdentity&);
+  PolynomialIdentity& operator=(const PolynomialIdentity&);
+  PolynomialIdentity(PolynomialIdentity&&) noexcept;
+  PolynomialIdentity& operator=(PolynomialIdentity&&) noexcept;
+
+  // Encrypts and atomically saves this identity, its contacts, and any
+  // configured rotation seeds to |path| with 0600 permissions.
+  absl::Status SaveEncrypted(
+      const std::string& path,
+      const std::string& password,
+      uint32_t kdf_iterations = kDefaultKeystoreIterations) const;
+
+  // Loads and authenticates an encrypted keystore from |path|.
+  static absl::StatusOr<PolynomialIdentity> LoadEncrypted(
+      const std::string& path,
+      const std::string& password);
+
+  // Stores or retrieves this client's epoch-rotating shared seed (device-local).
+  absl::Status SetRotationSeed(const std::string& seed);
+  const std::string& rotation_seed() const { return rotation_seed_; }
+  bool has_rotation_seed() const { return !rotation_seed_.empty(); }
+
+  // Stores, looks up, removes, or lists per-contact epoch-rotation seeds.
+  absl::Status AddContactSeed(const std::string& contact_name,
+                              const std::string& seed);
+  absl::StatusOr<std::string> LookupContactSeed(
+      const std::string& contact_name) const;
+  absl::Status RemoveContactSeed(const std::string& contact_name);
+  std::vector<std::string> ListContactSeeds() const;
 
   // Getters.
 
@@ -118,19 +151,24 @@ class PolynomialIdentity {
 
  private:
   PolynomialIdentity(const std::string& real_identity,
-                     const std::string& password,
-                     const Polynomial& initial_polynomial);
+                     const Polynomial& initial_polynomial,
+                     absl::Time created_at = absl::Now());
+
+  void ClearSensitiveSeeds();
 
   // Generates a cryptographically random polynomial ID.
   static Polynomial GenerateRandomPolynomial();
 
   std::string real_identity_;        // Never sent to server
-  std::string password_;             // For local storage encryption (future)
   Polynomial polynomial_id_;         // Current unlinkable ID
   absl::Time created_at_;            // When ID was created/rotated
 
   // Contact mapping: name → polynomial (device-local only)
   absl::flat_hash_map<std::string, Polynomial> contacts_;
+
+  // Optional epoch-rotation seeds (encrypted at rest, wiped on destruction).
+  std::string rotation_seed_;
+  absl::flat_hash_map<std::string, std::string> contact_seeds_;
 };
 
 // Epoch-based deterministic rotating polynomial identity (PRF-driven).
